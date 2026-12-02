@@ -1,0 +1,444 @@
+import * as THREE from 'three';
+import {
+  EventBus,
+  POLICE_RADIUS,
+  SIKE_KAR_RADIUS,
+  forwardFromYaw,
+  normalizeAngle,
+} from '../types';
+import { TownWorld } from '../world/TownWorld';
+import { SikeKarController } from '../physics/SikeKarController';
+import { EffectsManager } from '../fx/EffectsManager';
+import { SoundEngine } from '../audio/SoundEngine';
+
+export interface PoliceUnit {
+  mesh: THREE.Group;
+  wheels: THREE.Mesh[];
+  redBeacon: THREE.Mesh;
+  blueBeacon: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  speed: number;
+  stunTimer: number;
+  stuckTimer: number;
+  reverseTimer: number;
+  smokeAccum: number;
+  flankSign: number;
+}
+
+function createPoliceCarMesh(): {
+  mesh: THREE.Group;
+  wheels: THREE.Mesh[];
+  redBeacon: THREE.Mesh;
+  blueBeacon: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+
+  const navyMat = new THREE.MeshStandardMaterial({ color: 0x162947, roughness: 0.4, metalness: 0.3 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.45 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1f2d3d, roughness: 0.15, metalness: 0.5 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1d, roughness: 0.85 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd0d6de, roughness: 0.25, metalness: 0.85 });
+
+  // Lower chassis (faces -Z)
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.72, 4.25), navyMat);
+  lower.position.y = 0.62;
+  lower.castShadow = true;
+  lower.receiveShadow = true;
+  group.add(lower);
+
+  // White police side doors / stripe
+  const doors = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.56, 1.85), whiteMat);
+  doors.position.set(0, 0.64, 0.05);
+  group.add(doors);
+
+  // Cabin
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.64, 2.05), whiteMat);
+  cabin.position.set(0, 1.26, 0.2);
+  cabin.castShadow = true;
+  group.add(cabin);
+
+  // Windshields
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.48, 1.82), glassMat);
+  glass.position.set(0, 1.26, 0.2);
+  group.add(glass);
+
+  // Front push bumper bar (at -Z front)
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.36, 0.2), chromeMat);
+  bumper.position.set(0, 0.5, -2.18);
+  group.add(bumper);
+
+  // Headlights (-Z)
+  const headMat = new THREE.MeshBasicMaterial({ color: 0xfff4c2 });
+  const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.08), headMat);
+  hlL.position.set(-0.68, 0.68, -2.12);
+  const hlR = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.08), headMat);
+  hlR.position.set(0.68, 0.68, -2.12);
+  group.add(hlL, hlR);
+
+  // Roof Lightbar (Red Left, Blue Right)
+  const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.28), chromeMat);
+  barBase.position.set(0, 1.63, 0.15);
+  group.add(barBase);
+
+  const redBeacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.16, 0.26),
+    new THREE.MeshStandardMaterial({
+      color: 0xff2b3a,
+      emissive: 0xff2b3a,
+      emissiveIntensity: 2.0,
+    }),
+  );
+  redBeacon.position.set(-0.3, 1.68, 0.15);
+  group.add(redBeacon);
+
+  const blueBeacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.16, 0.26),
+    new THREE.MeshStandardMaterial({
+      color: 0x2b7fff,
+      emissive: 0x2b7fff,
+      emissiveIntensity: 0.2,
+    }),
+  );
+  blueBeacon.position.set(0.3, 1.68, 0.15);
+  group.add(blueBeacon);
+
+  // 4 Wheels
+  const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 14);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const wheelCoords: [number, number][] = [
+    [-0.98, -1.28],
+    [0.98, -1.28],
+    [-0.98, 1.28],
+    [0.98, 1.28],
+  ];
+  const wheels: THREE.Mesh[] = [];
+  for (const [wx, wz] of wheelCoords) {
+    const w = new THREE.Mesh(wheelGeo, tireMat);
+    w.position.set(wx, 0.36, wz);
+    w.castShadow = true;
+    group.add(w);
+    wheels.push(w);
+  }
+
+  return { mesh: group, wheels, redBeacon, blueBeacon };
+}
+
+export class PoliceManager {
+  readonly units: PoliceUnit[] = [];
+  heatLevel = 1;
+  copsJuked = 0;
+  bustedProgress = 0; // 0..100
+
+  private heatTimer = 0;
+  private sirenFlashTimer = 0;
+  private readonly tmpFwd = new THREE.Vector3();
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly world: TownWorld,
+    private readonly bus: EventBus,
+    private readonly fx: EffectsManager,
+    private readonly sound: SoundEngine,
+  ) {}
+
+  reset(): void {
+    for (const u of this.units) {
+      this.scene.remove(u.mesh);
+    }
+    this.units.length = 0;
+    this.heatLevel = 1;
+    this.heatTimer = 0;
+    this.copsJuked = 0;
+    this.bustedProgress = 0;
+    this.bus.emit('heatChanged', { heat: 1 });
+    this.bus.emit('bustedChanged', { progress: 0 });
+    this.syncHeatCount();
+  }
+
+  private targetCountForHeat(heat: number): number {
+    switch (heat) {
+      case 1:
+        return 2;
+      case 2:
+        return 3;
+      case 3:
+        return 4;
+      case 4:
+        return 5;
+      default:
+        return 7;
+    }
+  }
+
+  private syncHeatCount(): void {
+    const needed = this.targetCountForHeat(this.heatLevel);
+    const spawns = this.world.getMainAvenueSpawnPoints();
+    while (this.units.length < needed) {
+      const sp = spawns[this.units.length % spawns.length];
+      const { mesh, wheels, redBeacon, blueBeacon } = createPoliceCarMesh();
+      mesh.position.copy(sp);
+      this.scene.add(mesh);
+
+      this.units.push({
+        mesh,
+        wheels,
+        redBeacon,
+        blueBeacon,
+        pos: sp.clone(),
+        vel: new THREE.Vector3(),
+        yaw: Math.atan2(sp.x, sp.z),
+        speed: 0,
+        stunTimer: 0,
+        stuckTimer: 0,
+        reverseTimer: 0,
+        smokeAccum: 0,
+        flankSign: this.units.length % 2 === 0 ? 1 : -1,
+      });
+    }
+  }
+
+  update(
+    dt: number,
+    player: SikeKarController,
+    onCameraTrauma: (amount: number) => void,
+  ): { nearestDist: number; busted: boolean } {
+    // Heat escalation every 30s of survival
+    this.heatTimer += dt;
+    if (this.heatTimer >= 30 && this.heatLevel < 5) {
+      this.heatTimer = 0;
+      this.heatLevel += 1;
+      this.syncHeatCount();
+      this.bus.emit('heatChanged', { heat: this.heatLevel });
+      this.bus.emit('popup', { text: `HEAT LEVEL ${this.heatLevel}!`, tone: 'danger' });
+    }
+
+    // Lightbar alternation
+    this.sirenFlashTimer += dt;
+    const redBright = Math.floor(this.sirenFlashTimer * 7) % 2 === 0;
+
+    let nearestDist = Infinity;
+    let copCatchingClose = false;
+
+    const maxCopSpeed = 20.5 + this.heatLevel * 0.95;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const cop = this.units[i];
+      (cop.redBeacon.material as THREE.MeshStandardMaterial).emissiveIntensity = redBright ? 2.4 : 0.15;
+      (cop.blueBeacon.material as THREE.MeshStandardMaterial).emissiveIntensity = redBright ? 0.15 : 2.4;
+
+      const distToPlayer = cop.pos.distanceTo(player.position);
+      if (distToPlayer < nearestDist) nearestDist = distToPlayer;
+
+      // Stunned / Juked cop spins out and emits smoke
+      if (cop.stunTimer > 0) {
+        cop.stunTimer = Math.max(0, cop.stunTimer - dt);
+        cop.speed *= Math.max(0, 1 - 4.5 * dt);
+        cop.yaw = normalizeAngle(cop.yaw + cop.flankSign * 3.5 * dt * (cop.stunTimer / 3.0));
+        forwardFromYaw(cop.yaw, this.tmpFwd);
+        cop.vel.copy(this.tmpFwd).multiplyScalar(cop.speed);
+        cop.pos.addScaledVector(cop.vel, dt);
+        this.world.resolveCircleCollision(cop.pos, cop.vel, POLICE_RADIUS);
+
+        cop.smokeAccum += dt;
+        if (cop.smokeAccum >= 0.08) {
+          cop.smokeAccum = 0;
+          this.fx.spawnSmoke(cop.pos);
+        }
+        cop.mesh.position.copy(cop.pos);
+        cop.mesh.rotation.y = cop.yaw;
+        continue;
+      }
+
+      if (distToPlayer < 5.5) {
+        copCatchingClose = true;
+      }
+
+      // 1. Target selection: LOS pursuit vs Road Graph BFS
+      let targetX = player.position.x;
+      let targetZ = player.position.z;
+
+      const los = this.world.hasLineOfSight(
+        cop.pos.x,
+        cop.pos.z,
+        player.position.x,
+        player.position.z,
+        1.2,
+      );
+
+      if (los) {
+        // Predictive intercept + slight flanking offset so cops spread out
+        const lead = Math.min(0.9, distToPlayer / 28);
+        targetX += player.velocity.x * lead + cop.flankSign * 1.4;
+        targetZ += player.velocity.z * lead;
+      } else {
+        const wp = this.world.getNextRoadWaypoint(
+          cop.pos.x,
+          cop.pos.z,
+          player.position.x,
+          player.position.z,
+        );
+        targetX = wp.x;
+        targetZ = wp.z;
+      }
+
+      // Repulsion from nearby other cops
+      for (let j = 0; j < this.units.length; j++) {
+        if (i === j) continue;
+        const other = this.units[j];
+        const dx = cop.pos.x - other.pos.x;
+        const dz = cop.pos.z - other.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 64 && dSq > 0.01) {
+          const d = Math.sqrt(dSq);
+          targetX += (dx / d) * 3.8;
+          targetZ += (dz / d) * 3.8;
+        }
+      }
+
+      // 2. Steering & Unstuck maneuver
+      const desiredYaw = Math.atan2(-(targetX - cop.pos.x), -(targetZ - cop.pos.z));
+      const yawErr = normalizeAngle(desiredYaw - cop.yaw);
+
+      if (cop.reverseTimer > 0) {
+        cop.reverseTimer -= dt;
+        cop.speed = THREE.MathUtils.lerp(cop.speed, -7.5, dt * 6);
+        cop.yaw = normalizeAngle(cop.yaw - Math.sign(yawErr || 1) * 2.2 * dt);
+      } else {
+        const turnRate = 2.65;
+        const steer = THREE.MathUtils.clamp(yawErr * 2.2, -1, 1);
+        cop.yaw = normalizeAngle(cop.yaw + steer * turnRate * dt);
+
+        // Slow slightly on sharp corners so cops can overshoot & crash when player drifts!
+        const cornerSpeedFactor = Math.abs(yawErr) > 0.75 ? 0.78 : 1.0;
+        const targetSpd = maxCopSpeed * cornerSpeedFactor;
+        cop.speed = THREE.MathUtils.lerp(cop.speed, targetSpd, dt * 2.4);
+
+        if (cop.speed < 1.5 && distToPlayer > 5) {
+          cop.stuckTimer += dt;
+          if (cop.stuckTimer > 1.35) {
+            cop.stuckTimer = 0;
+            cop.reverseTimer = 0.85;
+          }
+        } else {
+          cop.stuckTimer = Math.max(0, cop.stuckTimer - dt);
+        }
+      }
+
+      forwardFromYaw(cop.yaw, this.tmpFwd);
+      cop.vel.copy(this.tmpFwd).multiplyScalar(cop.speed);
+      cop.pos.addScaledVector(cop.vel, dt);
+
+      // 3. Building collision & Juke crash detection
+      const col = this.world.resolveCircleCollision(cop.pos, cop.vel, POLICE_RADIUS);
+      if (col.collided) {
+        cop.speed = cop.vel.length();
+        if (col.impactSpeed > 9.0 && distToPlayer < 34) {
+          this.triggerCopJuke(cop, onCameraTrauma);
+        }
+      }
+
+      // Spin cop wheels
+      for (const w of cop.wheels) {
+        w.rotation.x -= (cop.speed / 0.36) * dt;
+      }
+
+      cop.mesh.position.copy(cop.pos);
+      cop.mesh.rotation.y = cop.yaw;
+    }
+
+    // 4. Cop-vs-Cop collisions (can cause double-juke pileups!)
+    for (let i = 0; i < this.units.length; i++) {
+      for (let j = i + 1; j < this.units.length; j++) {
+        const a = this.units[i];
+        const b = this.units[j];
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const minDist = POLICE_RADIUS * 2;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist && dSq > 1e-5) {
+          const d = Math.sqrt(dSq);
+          const nx = dx / d;
+          const nz = dz / d;
+          const overlap = (minDist - d) * 0.5;
+          a.pos.x -= nx * overlap;
+          a.pos.z -= nz * overlap;
+          b.pos.x += nx * overlap;
+          b.pos.z += nz * overlap;
+
+          const relVx = b.vel.x - a.vel.x;
+          const relVz = b.vel.z - a.vel.z;
+          const closing = -(relVx * nx + relVz * nz);
+          if (closing > 10 && a.pos.distanceTo(player.position) < 34) {
+            if (a.stunTimer <= 0) this.triggerCopJuke(a, onCameraTrauma);
+            if (b.stunTimer <= 0) this.triggerCopJuke(b, onCameraTrauma);
+          }
+        }
+      }
+    }
+
+    // 5. Cop-vs-Player ramming collision
+    const hitDist = SIKE_KAR_RADIUS + POLICE_RADIUS;
+    for (const cop of this.units) {
+      if (cop.stunTimer > 0) continue;
+      const dx = player.position.x - cop.pos.x;
+      const dz = player.position.z - cop.pos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < hitDist * hitDist && dSq > 1e-5) {
+        const d = Math.sqrt(dSq);
+        const nx = dx / d;
+        const nz = dz / d;
+        const overlap = hitDist - d;
+        player.position.x += nx * overlap * 0.7;
+        player.position.z += nz * overlap * 0.7;
+        cop.pos.x -= nx * overlap * 0.3;
+        cop.pos.z -= nz * overlap * 0.3;
+
+        const relVx = player.velocity.x - cop.vel.x;
+        const relVz = player.velocity.z - cop.vel.z;
+        const impact = Math.max(0, -(relVx * nx + relVz * nz));
+
+        // Knockback player away from cruiser
+        player.speed = Math.max(3, player.speed * 0.6);
+        player.velocity.x += nx * 7.5;
+        player.velocity.z += nz * 7.5;
+        cop.speed *= 0.45;
+
+        const dmg = THREE.MathUtils.clamp(8 + impact * 0.55, 8, 18);
+        if (player.applyDamage(dmg)) {
+          this.sound.playImpact(0.85);
+          this.fx.spawnImpactBurst(player.position, 14);
+          this.fx.triggerHitStop(70, 0.08);
+          onCameraTrauma(0.55);
+          this.bus.emit('popup', { text: 'RAMMED!', tone: 'danger' });
+        }
+      }
+    }
+
+    // 6. Busted meter when pinned at low speed
+    const prevBusted = this.bustedProgress;
+    if (copCatchingClose && Math.abs(player.speed) < 4.2) {
+      this.bustedProgress = Math.min(100, this.bustedProgress + 38 * dt);
+    } else {
+      this.bustedProgress = Math.max(0, this.bustedProgress - 48 * dt);
+    }
+    if (Math.abs(this.bustedProgress - prevBusted) > 0.25 || this.bustedProgress === 0) {
+      this.bus.emit('bustedChanged', { progress: this.bustedProgress });
+    }
+
+    return { nearestDist, busted: this.bustedProgress >= 100 };
+  }
+
+  private triggerCopJuke(cop: PoliceUnit, onCameraTrauma: (amount: number) => void): void {
+    cop.stunTimer = 3.0;
+    this.copsJuked += 1;
+    this.sound.playImpact(0.95);
+    this.sound.playJuke();
+    this.fx.spawnImpactBurst(cop.pos, 18);
+    this.fx.triggerHitStop(65, 0.08);
+    onCameraTrauma(0.35);
+    this.bus.emit('scoreChanged', { score: 0, delta: 300 });
+    this.bus.emit('popup', { text: 'COP JUKED! +300', tone: 'gold' });
+  }
+}
