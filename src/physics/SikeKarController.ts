@@ -17,6 +17,9 @@ export interface SikeKarUpdateCallbacks {
   onBoostBurst?: (pos: THREE.Vector3, superTier: boolean) => void;
   onPropKnocked?: (pos: THREE.Vector3) => void;
   onSkidPoint?: (wheelPositions: THREE.Vector3[], intensity: number) => void;
+  onCrateShatter?: (pos: THREE.Vector3) => void;
+  onLaphetYayCollected?: () => void;
+  onJumpLand?: (pos: THREE.Vector3) => void;
 }
 
 export class SikeKarController {
@@ -26,6 +29,15 @@ export class SikeKarController {
   yaw = 0; // 0 faces -Z (toward the Golden Pagoda)
   moveYaw = 0; // actual velocity heading (diverges from yaw during drifts)
   speed = 0; // signed speed along moveYaw
+
+  // Vertical jump & ramp flight
+  verticalVel = 0;
+  isAirborne = false;
+
+  // Dynamic obstacle / skill tracking
+  tarExposure = 0; // 0..3.0s
+  crateSlowTimer = 0;
+  timeSincePoliceHit = 99;
 
   // Suspension visual state (applied only to mesh.tiltPivot)
   rollAngle = 0.048; // Resting lean toward heavy right (+X) passenger sidecar!
@@ -78,6 +90,11 @@ export class SikeKarController {
     this.yaw = 0;
     this.moveYaw = 0;
     this.speed = 0;
+    this.verticalVel = 0;
+    this.isAirborne = false;
+    this.tarExposure = 0;
+    this.crateSlowTimer = 0;
+    this.timeSincePoliceHit = 99;
     this.rollAngle = 0.048;
     this.rollVel = 0;
     this.pitchAngle = 0;
@@ -93,9 +110,20 @@ export class SikeKarController {
     this.invulnTimer = 0;
     this.health = this.maxHealth;
     this.prevTier = 0;
+    this.mesh.setStealthVisual(false);
     this.syncTransform();
     this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
     this.bus.emit('driftChanged', { isDrifting: false, charge: 0, tier: 0, boostActive: false });
+  }
+
+  launchJump(upVel: number, minForwardSpeed = 10): void {
+    if (this.position.y <= 0.15) {
+      this.verticalVel = upVel;
+      this.isAirborne = true;
+      if (this.speed >= 0) {
+        this.speed = Math.max(this.speed, minForwardSpeed);
+      }
+    }
   }
 
   applyDamage(amount: number, ignoreInvuln = false): boolean {
@@ -106,6 +134,11 @@ export class SikeKarController {
     return true;
   }
 
+  syncTransform(): void {
+    this.mesh.root.position.copy(this.position);
+    this.mesh.root.rotation.y = this.yaw;
+  }
+
   update(
     dt: number,
     input: InputState,
@@ -113,6 +146,8 @@ export class SikeKarController {
     callbacks: SikeKarUpdateCallbacks,
   ): { driftSlipRatio: number } {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    if (this.crateSlowTimer > 0) this.crateSlowTimer = Math.max(0, this.crateSlowTimer - dt);
+    this.timeSincePoliceHit = Math.min(99, this.timeSincePoliceHit + dt);
 
     // Boost countdown
     if (this.boostTimer > 0) {
@@ -120,32 +155,63 @@ export class SikeKarController {
       if (this.boostTimer === 0) this.boostPower = 0;
     }
 
-    const activeMaxSpeed = this.baseMaxSpeed + (this.boostTimer > 0 ? this.boostPower : 0);
+    // Vertical gravity & landing
+    if (this.position.y > 0 || this.verticalVel > 0) {
+      const wasHigh = this.position.y > 0.6;
+      this.verticalVel -= 24.0 * dt;
+      this.position.y += this.verticalVel * dt;
+      if (this.position.y <= 0) {
+        this.position.y = 0;
+        this.verticalVel = 0;
+        this.isAirborne = false;
+        if (wasHigh) {
+          this.sound.playImpact(0.3);
+          callbacks.onJumpLand?.(this.position);
+        }
+      } else {
+        this.isAirborne = true;
+      }
+    } else {
+      this.isAirborne = false;
+    }
+
+    // Tar puddle slowdown (20% initial up to 80% over 3s) when grounded
+    let tarFactor = 1.0;
+    if (this.position.y < 0.65 && world.isPointInTar(this.position.x, this.position.z, true)) {
+      this.tarExposure = Math.min(3.0, this.tarExposure + dt);
+      tarFactor = 1 - (0.2 + 0.6 * (this.tarExposure / 3.0));
+    } else {
+      this.tarExposure = Math.max(0, this.tarExposure - dt * 2.0);
+    }
+
+    const crateFactor = this.crateSlowTimer > 0 ? 0.6 : 1.0;
+    const activeMaxSpeed =
+      (this.baseMaxSpeed + (this.boostTimer > 0 ? this.boostPower : 0)) * tarFactor * crateFactor;
 
     // 1. Longitudinal acceleration / braking / drag
     let targetAccel = 0;
     if (input.throttle > 0) {
-      targetAccel = this.accelForce * input.throttle;
+      targetAccel = this.accelForce * input.throttle * (tarFactor < 1 ? 0.72 : 1.0);
       if (this.boostTimer > 0) targetAccel *= 1.45;
     } else if (input.brake > 0) {
       if (this.speed > 0.8) {
-        targetAccel = -30.0 * input.brake; // strong bicycle brake
+        targetAccel = -30.0 * input.brake;
       } else {
-        targetAccel = -10.5 * input.brake; // reverse pedal
+        targetAccel = -10.5 * input.brake;
       }
     } else {
-      // Natural rolling resistance
       targetAccel = -this.speed * 1.15;
     }
 
-    // Drifting keeps ~88% speed instead of bogging down
     const driftTopSpeedFactor = this.isDrifting ? 0.9 : 1.0;
     this.speed += targetAccel * dt;
-    this.speed = THREE.MathUtils.clamp(
-      this.speed,
-      this.reverseSpeed,
-      activeMaxSpeed * driftTopSpeedFactor,
-    );
+    const maxFwd = activeMaxSpeed * driftTopSpeedFactor;
+    if (this.speed > maxFwd) {
+      // Smoothly clamp down when hitting tar or crate
+      this.speed = THREE.MathUtils.lerp(this.speed, maxFwd, Math.min(1, dt * 8.5));
+    }
+    this.speed = Math.max(this.reverseSpeed * tarFactor, this.speed);
+
     if (Math.abs(this.speed) < 0.05 && input.throttle === 0 && input.brake === 0) {
       this.speed = 0;
     }
@@ -154,11 +220,11 @@ export class SikeKarController {
     const speedRatio = THREE.MathUtils.clamp(absSpeed / this.baseMaxSpeed, 0, 1.2);
     const signDir = this.speed >= -0.05 ? 1 : -1;
 
-    // 2. Drift initiation & state management
+    // 2. Drift initiation & state management (grounded only)
     if (!this.isDrifting) {
-      if (input.drift && this.speed > 6.0 && Math.abs(input.steer) > 0.12) {
+      if (!this.isAirborne && input.drift && this.speed > 6.0 && Math.abs(input.steer) > 0.12) {
         this.isDrifting = true;
-        this.driftDir = Math.sign(input.steer); // +1 left, -1 right
+        this.driftDir = Math.sign(input.steer);
         this.driftCharge = 0;
         this.driftScoreAccum = 0;
         this.prevTier = 0;
@@ -171,35 +237,32 @@ export class SikeKarController {
     }
 
     // 3. Steering & Asymmetric Side-Heavy Passenger Pull
-    const maxSteerRate = 2.45; // rad/s
+    const maxSteerRate = 2.45;
     let steerTurnRate = 0;
 
     if (absSpeed > 0.25) {
       const lowSpeedBoost = 0.35 + 0.65 * Math.min(1, absSpeed / 6.0);
+      const airControl = this.isAirborne ? 0.45 : 1.0;
 
       if (this.isDrifting) {
-        // Inside drift: player modulates slip with counter-steer or deeper angle
-        // Turning into driftDir sharpens rotation; counter-steering widens drift gracefully
         const driftSteer = this.driftDir * 1.35 + input.steer * 1.15;
-        steerTurnRate = driftSteer * lowSpeedBoost;
-        // Drift charges faster at wider angles and high speed
+        steerTurnRate = driftSteer * lowSpeedBoost * airControl;
         const slipMag = Math.abs(normalizeAngle(this.yaw - this.moveYaw));
-        this.driftCharge = Math.min(100, this.driftCharge + (34 + slipMag * 46) * dt);
-        this.driftScoreAccum += (45 + slipMag * 90) * dt;
+        if (!this.isAirborne) {
+          this.driftCharge = Math.min(100, this.driftCharge + (34 + slipMag * 46) * dt);
+          this.driftScoreAccum += (45 + slipMag * 90) * dt;
+        }
       } else {
-        // Asymmetric grip turning:
-        // Turning RIGHT (steer < 0, toward heavy passenger sidecar) pivots sharper (1.12x)
-        // Turning LEFT (steer > 0, swinging heavy sidecar outside) turns wider (0.90x)
         const asymFactor = input.steer < 0 ? 1.12 : 0.9;
-        steerTurnRate = input.steer * maxSteerRate * asymFactor * lowSpeedBoost * signDir;
+        steerTurnRate = input.steer * maxSteerRate * asymFactor * lowSpeedBoost * signDir * airControl;
       }
 
       this.yaw = normalizeAngle(this.yaw + steerTurnRate * dt);
 
-      // PASSENGER-SIDE WEIGHT PULL (+X right sidecar drags & pulls yaw rightward -> yaw decreases)
-      if (this.speed > 0.5) {
-        const basePull = 0.16; // steady rolling drag toward heavy right sidecar
-        const accelPull = 0.22; // driving force on left rear wheel pitches nose right under acceleration
+      // PASSENGER-SIDE WEIGHT PULL (+X right sidecar)
+      if (this.speed > 0.5 && !this.isAirborne) {
+        const basePull = 0.16;
+        const accelPull = 0.22;
         const rightYawPull =
           (basePull * Math.min(1, speedRatio) +
             accelPull * input.throttle * (1 - 0.35 * Math.min(1, speedRatio))) *
@@ -208,9 +271,8 @@ export class SikeKarController {
       }
     }
 
-    // 4. Align moveYaw toward body yaw (tight grip normally, wide slip angle during drift)
+    // 4. Align moveYaw toward body yaw
     if (this.isDrifting) {
-      // Allow up to ~0.68 rad slip angle between chassis yaw and travel vector
       const maxSlip = 0.68;
       const desiredMoveYaw = normalizeAngle(this.yaw - this.driftDir * 0.44);
       const diff = normalizeAngle(desiredMoveYaw - this.moveYaw);
@@ -222,25 +284,23 @@ export class SikeKarController {
       );
       this.moveYaw = normalizeAngle(this.yaw - clampedSlip);
     } else {
-      const gripAlignRate = 11.5;
+      const gripAlignRate = this.isAirborne ? 3.5 : 11.5;
       const diff = normalizeAngle(this.yaw - this.moveYaw);
       this.moveYaw = normalizeAngle(this.moveYaw + diff * Math.min(1, dt * gripAlignRate));
     }
 
-    // 5. Integrate Velocity & Position
+    // 5. Integrate Horizontal Velocity & Position
     forwardFromYaw(this.moveYaw, this.tmpFwd);
     this.velocity.copy(this.tmpFwd).multiplyScalar(this.speed);
-    this.position.addScaledVector(this.velocity, dt);
+    this.position.x += this.velocity.x * dt;
+    this.position.z += this.velocity.z * dt;
 
-    // 6. Building & Perimeter Collisions (circle-vs-AABB with wall slide)
+    // 6. Solid Building & Perimeter Collisions (always active even while jumping!)
     const col = world.resolveCircleCollision(this.position, this.velocity, SIKE_KAR_RADIUS);
     if (col.collided) {
-      // Project speed back onto moveYaw after wall slide
-      forwardFromYaw(this.moveYaw, this.tmpFwd);
-      const postSpeed = this.velocity.length();
+      const postSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       if (postSpeed > 0.5) {
         const newMoveYaw = Math.atan2(-this.velocity.x, -this.velocity.z);
-        // Only realign if moving mostly forward
         if (Math.abs(normalizeAngle(newMoveYaw - this.moveYaw)) < Math.PI * 0.65) {
           this.moveYaw = newMoveYaw;
           this.speed = postSpeed;
@@ -260,16 +320,55 @@ export class SikeKarController {
       }
     }
 
-    // 7. Knockable Props & Pickups
-    this.checkProps(world, callbacks);
+    // 7. Dynamic Obstacles: Toll Gates, Breakable Crates, Street Ramps
+    const gateCol = world.checkTollGateCollision(
+      this.position,
+      this.velocity,
+      this.position.y,
+      SIKE_KAR_RADIUS,
+    );
+    if (gateCol.collided) {
+      this.speed = Math.max(0, this.speed * 0.32);
+      if (this.applyDamage(10)) {
+        this.sound.playImpact(0.75);
+        callbacks.onImpact?.(0.65, this.position);
+        this.bus.emit('popup', { text: 'CLOSED TOLL GATE!', tone: 'danger' });
+      }
+    }
+
+    if (
+      world.checkCrateCollisions(this.position, this.position.y, SIKE_KAR_RADIUS, (cratePos) => {
+        callbacks.onCrateShatter?.(cratePos);
+      })
+    ) {
+      this.speed *= 0.52;
+      this.crateSlowTimer = 0.65;
+      this.sound.playImpact(0.55);
+      this.bus.emit('scoreChanged', { score: 0, delta: 40 });
+      this.bus.emit('popup', { text: 'CRATE SMASH! SLOWED', tone: 'danger' });
+    }
+
+    if (this.position.y <= 0.08) {
+      const rampVel = world.checkRampLaunch(this.position, this.speed, this.moveYaw);
+      if (rampVel > 0) {
+        this.launchJump(rampVel, 12);
+        this.sound.playJump();
+        this.bus.emit('scoreChanged', { score: 0, delta: 100 });
+        this.bus.emit('popup', { text: 'RAMP AIR! +100', tone: 'gold' });
+      }
+    }
+
+    // 8. Knockable Props & Pickups
+    if (this.position.y < 0.6) {
+      this.checkProps(world, callbacks);
+    }
     this.checkPickups(world, callbacks);
 
-    // 8. Chassis Suspension Visuals (static passenger lean + lateral G + acceleration pitch)
+    // 9. Chassis Suspension Visuals
     const slipAngle = normalizeAngle(this.yaw - this.moveYaw);
     const yawRateApprox = steerTurnRate + slipAngle * 1.8;
-    // Turning left (+steer) throws weight right (+roll); turning right (-steer) lifts sidecar slightly (-roll)
     this.lateralG = THREE.MathUtils.clamp(yawRateApprox * absSpeed * 0.14, -14, 14);
-    const staticPassengerRoll = 0.048; // ~2.8 deg natural lean toward right passenger sidecar
+    const staticPassengerRoll = 0.048;
     const leftTurnExtraCompression = input.steer > 0 ? 0.025 * input.steer * speedRatio : 0;
     const targetRoll = THREE.MathUtils.clamp(
       staticPassengerRoll + this.lateralG * 0.016 + leftTurnExtraCompression,
@@ -282,17 +381,19 @@ export class SikeKarController {
     this.rollVel += ((targetRoll - this.rollAngle) * rollStiffness - this.rollVel * rollDamping) * dt;
     this.rollAngle += this.rollVel * dt;
 
-    const targetPitch = THREE.MathUtils.clamp(-targetAccel * 0.0028, -0.09, 0.09);
+    const airPitch = this.isAirborne ? THREE.MathUtils.clamp(this.verticalVel * 0.024, -0.22, 0.28) : 0;
+    const targetPitch = THREE.MathUtils.clamp(-targetAccel * 0.0028 + airPitch, -0.24, 0.3);
     this.pitchVel += ((targetPitch - this.pitchAngle) * 80 - this.pitchVel * 12) * dt;
     this.pitchAngle += this.pitchVel * dt;
 
-    // 9. Update 3D Sike-Kar Visuals & Drift FX
+    // 10. Update 3D Sike-Kar Visuals & Drift FX
     this.syncTransform();
     this.mesh.updateVisuals(dt, this.speed, input.steer, this.rollAngle, this.pitchAngle, this.lateralG);
 
-    const driftSlipRatio = this.isDrifting
-      ? THREE.MathUtils.clamp(Math.abs(slipAngle) / 0.55 + 0.35, 0, 1)
-      : 0;
+    const driftSlipRatio =
+      this.isDrifting && !this.isAirborne
+        ? THREE.MathUtils.clamp(Math.abs(slipAngle) / 0.55 + 0.35, 0, 1)
+        : 0;
 
     if (this.isDrifting) {
       const tier: 0 | 1 | 2 = this.driftCharge >= 85 ? 2 : this.driftCharge >= 40 ? 1 : 0;
@@ -306,14 +407,15 @@ export class SikeKarController {
         boostActive: this.boostTimer > 0,
       });
 
-      // Skid marks & sparks under wheels
-      this.skidSpawnAccum += dt;
-      if (this.skidSpawnAccum >= 0.035) {
-        this.skidSpawnAccum = 0;
-        this.computeWheelWorldPositions();
-        callbacks.onSkidPoint?.(this.tmpWheelPositions, driftSlipRatio);
-        if (tier >= 1) {
-          callbacks.onDriftSpark?.(this.tmpWheelPositions[2], tier === 2);
+      if (!this.isAirborne) {
+        this.skidSpawnAccum += dt;
+        if (this.skidSpawnAccum >= 0.035) {
+          this.skidSpawnAccum = 0;
+          this.computeWheelWorldPositions();
+          callbacks.onSkidPoint?.(this.tmpWheelPositions, driftSlipRatio);
+          if (tier >= 1) {
+            callbacks.onDriftSpark?.(this.tmpWheelPositions[2], tier === 2);
+          }
         }
       }
     } else if (this.boostTimer > 0) {
@@ -374,8 +476,16 @@ export class SikeKarController {
         prop.resetTimer = 8.0;
         const kick = Math.max(6, Math.abs(this.speed) * 0.85);
         const len = Math.max(0.01, Math.hypot(dx, dz));
-        prop.vel.set((dx / len) * kick + this.velocity.x * 0.4, 4.5 + Math.random() * 3, (dz / len) * kick + this.velocity.z * 0.4);
-        prop.angVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+        prop.vel.set(
+          (dx / len) * kick + this.velocity.x * 0.4,
+          4.5 + Math.random() * 3,
+          (dz / len) * kick + this.velocity.z * 0.4,
+        );
+        prop.angVel.set(
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 14,
+        );
         this.sound.playImpact(0.25);
         this.bus.emit('scoreChanged', { score: 0, delta: 25 });
         callbacks.onPropKnocked?.(prop.pos);
@@ -393,14 +503,13 @@ export class SikeKarController {
         pk.group.visible = false;
         pk.respawnTimer = 12.0;
 
+        // Restores +25 HP & reduces active skill cooldown (no speed boost!)
         this.health = Math.min(this.maxHealth, this.health + 25);
-        this.boostTimer = Math.max(this.boostTimer, 0.85);
-        this.boostPower = Math.max(this.boostPower, this.boostExtraSpeed * 0.85);
         this.sound.playPickup();
         this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
         this.bus.emit('scoreChanged', { score: 0, delta: 150 });
-        this.bus.emit('popup', { text: 'LAPHET YAY! +25 HP', tone: 'heal' });
-        callbacks.onBoostBurst?.(this.position, false);
+        this.bus.emit('popup', { text: 'LAPHET YAY! +25 HP · -40% CD', tone: 'heal' });
+        callbacks.onLaphetYayCollected?.();
       }
     }
   }
@@ -409,7 +518,6 @@ export class SikeKarController {
     forwardFromYaw(this.yaw, this.tmpFwd);
     rightFromYaw(this.yaw, this.tmpRight);
 
-    // 0: Bicycle Rear (-0.46 right, -0.84 fwd), 1: Sidecar Outer (+0.98 right, -0.16 fwd), 2: Center rear spark
     this.tmpWheelPositions[0]
       .copy(this.position)
       .addScaledVector(this.tmpRight, -0.46)
@@ -422,10 +530,5 @@ export class SikeKarController {
       .copy(this.position)
       .addScaledVector(this.tmpRight, 0.25)
       .addScaledVector(this.tmpFwd, -0.65);
-  }
-
-  private syncTransform(): void {
-    this.mesh.root.position.copy(this.position);
-    this.mesh.root.rotation.y = this.yaw;
   }
 }

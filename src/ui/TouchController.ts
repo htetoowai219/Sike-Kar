@@ -1,4 +1,4 @@
-import { MobileControlScheme } from '../types';
+import { MobileControlScheme, SkillHudState } from '../types';
 
 export interface TouchInputSnapshot {
   throttle: number; // 0..1
@@ -24,6 +24,7 @@ export class TouchController {
   private readonly joyGasBtn: HTMLElement;
   private readonly joyBrakeBtn: HTMLElement;
   private readonly joyDriftBtn: HTMLElement;
+  private readonly joySkillBtn: HTMLElement;
 
   // Buttons scheme elements
   private readonly btnPedalZone: HTMLElement;
@@ -33,8 +34,8 @@ export class TouchController {
   private readonly btnTurnLeft: HTMLElement;
   private readonly btnTurnRight: HTMLElement;
   private readonly btnDriftBar: HTMLElement;
+  private readonly btnSkillBtn: HTMLElement;
 
-  // Active pointer tracking (pointerId-isolated for multi-touch safety)
   private joyPointerId: number | null = null;
   private joyCenterX = 0;
   private joyCenterY = 0;
@@ -61,7 +62,10 @@ export class TouchController {
 
   private readonly maxJoyRadius = 48;
 
-  constructor(root: HTMLElement) {
+  constructor(
+    root: HTMLElement,
+    private readonly onActivateSkill: () => void,
+  ) {
     this.layer = root.querySelector<HTMLElement>('#touch-layer')!;
     this.joystickLayout = root.querySelector<HTMLElement>('#touch-joystick-layout')!;
     this.buttonsLayout = root.querySelector<HTMLElement>('#touch-buttons-layout')!;
@@ -72,6 +76,7 @@ export class TouchController {
     this.joyGasBtn = root.querySelector<HTMLElement>('#joy-gas')!;
     this.joyBrakeBtn = root.querySelector<HTMLElement>('#joy-brake')!;
     this.joyDriftBtn = root.querySelector<HTMLElement>('#joy-drift')!;
+    this.joySkillBtn = root.querySelector<HTMLElement>('#joy-skill')!;
 
     this.btnPedalZone = root.querySelector<HTMLElement>('#btn-pedal-zone')!;
     this.btnFront = root.querySelector<HTMLElement>('#btn-front')!;
@@ -80,9 +85,11 @@ export class TouchController {
     this.btnTurnLeft = root.querySelector<HTMLElement>('#btn-turn-left')!;
     this.btnTurnRight = root.querySelector<HTMLElement>('#btn-turn-right')!;
     this.btnDriftBar = root.querySelector<HTMLElement>('#btn-drift-bar')!;
+    this.btnSkillBtn = root.querySelector<HTMLElement>('#btn-skill')!;
 
     this.bindJoystickEvents();
     this.bindButtonEvents();
+    this.bindSkillButtons();
 
     window.addEventListener('blur', () => this.reset());
   }
@@ -90,7 +97,7 @@ export class TouchController {
   static template(): string {
     return `
       <div class="touch-layer hidden" id="touch-layer">
-        <!-- Scheme A: Virtual Joystick (Left) + Gas/Brake/Drift (Right) -->
+        <!-- Scheme A: Virtual Joystick (Left) + Skill/Gas/Brake/Drift (Right) -->
         <div class="touch-scheme" id="touch-joystick-layout">
           <div class="touch-left-slot">
             <div class="joy-zone" id="joy-zone" aria-label="Steering Joystick">
@@ -106,7 +113,14 @@ export class TouchController {
 
           <div class="touch-right-slot">
             <div class="joy-action-cluster" id="joy-action-cluster">
-              <button type="button" class="t-pad t-drift-pill" id="joy-drift">🔥 DRIFT</button>
+              <div class="mobile-skill-row">
+                <button type="button" class="t-pad t-skill-btn" id="joy-skill">
+                  <span class="t-skill-cd"></span>
+                  <span class="t-skill-icon">💥</span>
+                  <span class="t-skill-tag">READY</span>
+                </button>
+                <button type="button" class="t-pad t-drift-pill" id="joy-drift">🔥 DRIFT</button>
+              </div>
               <div class="joy-pedal-row">
                 <button type="button" class="t-pad t-brake-pad" id="joy-brake">BRAKE ▼</button>
                 <button type="button" class="t-pad t-gas-pad" id="joy-gas">GAS ▲</button>
@@ -115,7 +129,7 @@ export class TouchController {
           </div>
         </div>
 
-        <!-- Scheme B: Classic Pedals (Left: Front/Back) + Turn Buttons & Drift (Right) -->
+        <!-- Scheme B: Classic Pedals (Left: Front/Back) + Skill/Turn Buttons/Drift (Right) -->
         <div class="touch-scheme hidden" id="touch-buttons-layout">
           <div class="touch-left-slot">
             <div class="btn-pedal-zone" id="btn-pedal-zone">
@@ -126,7 +140,14 @@ export class TouchController {
 
           <div class="touch-right-slot">
             <div class="btn-steer-zone" id="btn-steer-zone">
-              <button type="button" class="t-pad t-drift-bar" id="btn-drift-bar">🔥 DRIFT</button>
+              <div class="mobile-skill-row">
+                <button type="button" class="t-pad t-skill-btn" id="btn-skill">
+                  <span class="t-skill-cd"></span>
+                  <span class="t-skill-icon">💥</span>
+                  <span class="t-skill-tag">READY</span>
+                </button>
+                <button type="button" class="t-pad t-drift-bar" id="btn-drift-bar">🔥 DRIFT</button>
+              </div>
               <div class="btn-turn-row">
                 <button type="button" class="t-pad t-turn-pad" id="btn-turn-left">◀</button>
                 <button type="button" class="t-pad t-turn-pad" id="btn-turn-right">▶</button>
@@ -136,6 +157,55 @@ export class TouchController {
         </div>
       </div>
     `;
+  }
+
+  private bindSkillButtons(): void {
+    const bind = (el: HTMLElement) => {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onActivateSkill();
+      });
+    };
+    bind(this.joySkillBtn);
+    bind(this.btnSkillBtn);
+  }
+
+  updateSkillState(state: SkillHudState): void {
+    const buttons = [this.joySkillBtn, this.btnSkillBtn];
+    const cdFrac =
+      state.activeRemaining > 0
+        ? 0
+        : state.maxCooldown > 0
+          ? Math.min(1, state.cooldownRemaining / state.maxCooldown)
+          : 0;
+
+    for (const btn of buttons) {
+      const iconEl = btn.querySelector<HTMLElement>('.t-skill-icon')!;
+      const tagEl = btn.querySelector<HTMLElement>('.t-skill-tag')!;
+      const cdEl = btn.querySelector<HTMLElement>('.t-skill-cd')!;
+
+      iconEl.textContent = state.icon;
+      tagEl.textContent =
+        state.cooldownRemaining > 0
+          ? `${Math.ceil(state.cooldownRemaining)}s`
+          : state.activeRemaining > 0
+            ? state.skillId === 'tar'
+              ? 'STOP'
+              : `${state.activeRemaining.toFixed(1)}s`
+            : state.highlight === 'rammed_penalty'
+              ? '2× CD!'
+              : state.highlight === 'rammed_boost'
+                ? 'BLAST!'
+                : 'SKILL';
+
+      cdEl.style.height = `${Math.round(cdFrac * 100)}%`;
+
+      btn.classList.toggle('on-cd', state.cooldownRemaining > 0 && state.activeRemaining <= 0);
+      btn.classList.toggle('hl-rammed-boost', state.highlight === 'rammed_boost');
+      btn.classList.toggle('hl-rammed-penalty', state.highlight === 'rammed_penalty');
+      btn.classList.toggle('hl-active-toggle', state.highlight === 'active_toggle');
+    }
   }
 
   setVisible(visible: boolean): void {
@@ -200,7 +270,6 @@ export class TouchController {
       };
     }
 
-    // Scheme B: Classic Buttons
     let throttle = 0;
     let brake = 0;
     for (const role of this.btnLeftPointers.values()) {
@@ -223,10 +292,7 @@ export class TouchController {
       }
     }
 
-    const steer = Math.max(
-      -1,
-      Math.min(1, hasExplicitTurn ? explicitSteer : barSteer),
-    );
+    const steer = Math.max(-1, Math.min(1, hasExplicitTurn ? explicitSteer : barSteer));
 
     return {
       throttle,
@@ -238,7 +304,6 @@ export class TouchController {
   }
 
   private bindJoystickEvents(): void {
-    // Left Analog Joystick
     this.joyZone.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       if (this.joyPointerId !== null) return;
@@ -254,7 +319,6 @@ export class TouchController {
       this.joyCenterX = rect.left + rect.width * 0.5;
       this.joyCenterY = rect.top + rect.height * 0.5;
 
-      // Slight thumb anchor shift up to 20px so slightly off-center taps still feel centered
       const offX = e.clientX - this.joyCenterX;
       const offY = e.clientY - this.joyCenterY;
       const offDist = Math.hypot(offX, offY);
@@ -289,7 +353,6 @@ export class TouchController {
     this.joyZone.addEventListener('pointerup', releaseJoy);
     this.joyZone.addEventListener('pointercancel', releaseJoy);
 
-    // Right-side Gas / Brake / Drift cluster with slide-chord support
     const bindJoyRight = (el: HTMLElement, role: RightJoystickRole): void => {
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -316,11 +379,8 @@ export class TouchController {
           e.clientY <= driftRect.bottom + 8 &&
           e.clientX >= driftRect.left - 16 &&
           e.clientX <= driftRect.right + 16;
-        const overGas =
-          e.clientX >= gasRect.left - 10 &&
-          e.clientY >= gasRect.top - 8;
+        const overGas = e.clientX >= gasRect.left - 10 && e.clientY >= gasRect.top - 8;
 
-        // Sliding up from GAS into DRIFT holds BOTH gas and drift simultaneously!
         if (entry.startedOn === 'gas') {
           entry.throttle = true;
           entry.drift = overDrift;
@@ -362,7 +422,6 @@ export class TouchController {
     const nx = dx / this.maxJoyRadius;
     const ny = dy / this.maxJoyRadius;
 
-    // Horizontal steering: left (nx < 0) -> positive steer (+1); right (nx > 0) -> negative steer (-1)
     const dead = 0.1;
     const absX = Math.abs(nx);
     if (absX <= dead) {
@@ -372,7 +431,6 @@ export class TouchController {
       this.joySteer = -Math.sign(nx) * Math.pow(norm, 1.15);
     }
 
-    // Vertical axis also supports optional 1-stick throttle/brake
     if (ny < -0.32) {
       this.joyThrottle = Math.min(1, (-ny - 0.32) / 0.55);
       this.joyBrake = 0;
@@ -386,7 +444,6 @@ export class TouchController {
   }
 
   private bindButtonEvents(): void {
-    // Left side: Front / Back pedals with smooth rock/slide transition
     const pickPedalRole = (clientY: number): LeftButtonRole => {
       const frontRect = this.btnFront.getBoundingClientRect();
       const backRect = this.btnBack.getBoundingClientRect();
@@ -420,7 +477,6 @@ export class TouchController {
     this.btnPedalZone.addEventListener('pointerup', releaseLeft);
     this.btnPedalZone.addEventListener('pointercancel', releaseLeft);
 
-    // Right side: Left / Right turn buttons + upper Drift bar
     const bindRightBtn = (el: HTMLElement, role: RightButtonRole): void => {
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -436,7 +492,6 @@ export class TouchController {
         } else if (role === 'right') {
           steer = -1;
         } else {
-          // Pressing drift bar directly steers toward whichever half you press if no turn button is held
           const zoneRect = this.btnSteerZone.getBoundingClientRect();
           const midX = zoneRect.left + zoneRect.width * 0.5;
           steer = e.clientX <= midX ? 1 : -1;
@@ -460,7 +515,6 @@ export class TouchController {
         const overDrift = e.clientY <= driftRect.bottom + 8;
 
         if (entry.startedOn === 'left' || entry.startedOn === 'right') {
-          // Sliding from ◀/▶ up into DRIFT bar retains steering (and allows counter-steering horizontally) + triggers drift!
           entry.drift = overDrift;
           entry.steer = e.clientX <= midX ? 1 : -1;
         } else {
@@ -486,13 +540,10 @@ export class TouchController {
 
   private syncVisualStates(): void {
     const snap = this.getSnapshot();
-
-    // Joystick cluster highlights
     this.joyGasBtn.classList.toggle('pressed', snap.throttle > 0.5);
     this.joyBrakeBtn.classList.toggle('pressed', snap.brake > 0.5);
     this.joyDriftBtn.classList.toggle('pressed', snap.drift);
 
-    // Classic buttons highlights
     this.btnFront.classList.toggle('pressed', snap.throttle > 0.5);
     this.btnBack.classList.toggle('pressed', snap.brake > 0.5);
     this.btnTurnLeft.classList.toggle('pressed', snap.steer > 0.25);

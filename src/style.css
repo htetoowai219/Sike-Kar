@@ -899,10 +899,10 @@ body {
 }
 
 .t-drift-pill {
-  width: 152px;
+  width: 112px;
   height: 46px;
   border-radius: 999px;
-  font-size: 14px;
+  font-size: 13px;
   border-color: rgba(255, 123, 41, 0.7);
 }
 
@@ -968,11 +968,272 @@ body {
 }
 
 .t-drift-bar {
-  width: 164px;
+  width: 112px;
   height: 48px;
   border-radius: 999px;
-  font-size: 14px;
+  font-size: 13px;
   border-color: rgba(255, 123, 41, 0.7);
+}
+
+/* Mode tag, Extraction banner, Desktop & Mobile Skill buttons, Setup Grid */
+.mode-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(245, 185, 66, 0.2);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-bright);
+  margin-left: 2px;
+}
+
+.extraction-banner {
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.25);
+  border: 2px solid #34d399;
+  color: #d1fae5;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-align: center;
+  animation: extractPulse 0.9s infinite alternate;
+}
+
+@keyframes extractPulse {
+  0% {
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 20px rgba(255, 224, 125, 0.85);
+    border-color: var(--gold-bright);
+  }
+}
+
+.segmented-row.three-col {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.skill-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.skill-pick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.skill-pick-card.active {
+  background: rgba(245, 185, 66, 0.22);
+  border: 2px solid var(--gold);
+}
+
+.skill-pick-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skill-pick-icon {
+  font-size: 16px;
+}
+
+.skill-pick-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--gold-bright);
+}
+
+.skill-pick-cd {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.skill-pick-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+/* Desktop Skill Slot */
+.skill-slot {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+  min-width: 185px;
+  text-align: left;
+  color: var(--text-main);
+  transition: transform 0.12s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.skill-slot:active {
+  transform: scale(0.96);
+}
+
+.skill-cd-fill,
+.t-skill-cd {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: rgba(8, 6, 5, 0.7);
+  pointer-events: none;
+  transition: height 0.08s linear;
+}
+
+.skill-slot-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.skill-slot-icon {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.skill-slot-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skill-slot-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--gold-bright);
+}
+
+.skill-slot-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.skill-slot.on-cd,
+.t-skill-btn.on-cd {
+  opacity: 0.72;
+}
+
+/* Special Case Highlights (Boom Shockwave, Jump 2x CD Penalty, Tar Active Toggle) */
+.hl-rammed-boost {
+  border: 2px solid #38bdf8 !important;
+  background: rgba(14, 116, 144, 0.55) !important;
+  animation: pulseBoost 0.45s infinite alternate;
+}
+
+.hl-rammed-boost .skill-slot-badge,
+.hl-rammed-boost .t-skill-tag {
+  color: #bae6fd !important;
+}
+
+@keyframes pulseBoost {
+  0% {
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+    transform: scale(1);
+  }
+  100% {
+    box-shadow: 0 0 22px rgba(255, 224, 125, 0.95);
+    transform: scale(1.04);
+  }
+}
+
+.hl-rammed-penalty {
+  border: 2px solid #ff3b4a !important;
+  background: rgba(153, 27, 27, 0.62) !important;
+  animation: pulsePenalty 0.42s infinite alternate;
+}
+
+.hl-rammed-penalty .skill-slot-badge,
+.hl-rammed-penalty .t-skill-tag {
+  color: #fecaca !important;
+}
+
+@keyframes pulsePenalty {
+  0% {
+    box-shadow: 0 0 10px rgba(255, 59, 74, 0.8);
+    transform: scale(1);
+  }
+  100% {
+    box-shadow: 0 0 20px rgba(245, 158, 11, 0.95);
+    transform: scale(1.03);
+  }
+}
+
+.hl-active-toggle {
+  border: 2px solid #c084fc !important;
+  background: rgba(107, 33, 168, 0.58) !important;
+  animation: pulseTar 0.55s infinite alternate;
+}
+
+.hl-active-toggle .skill-slot-badge,
+.hl-active-toggle .t-skill-tag {
+  color: #f3e8ff !important;
+}
+
+@keyframes pulseTar {
+  0% {
+    box-shadow: 0 0 8px rgba(192, 132, 252, 0.6);
+  }
+  100% {
+    box-shadow: 0 0 18px rgba(245, 185, 66, 0.85);
+  }
+}
+
+/* Mobile Skill Button Row */
+.mobile-skill-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.t-skill-btn {
+  position: relative;
+  overflow: hidden;
+  width: 64px;
+  height: 48px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px;
+}
+
+.t-skill-icon {
+  position: relative;
+  z-index: 1;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.t-skill-tag {
+  position: relative;
+  z-index: 1;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--gold-bright);
 }
 
 .btn-turn-row {

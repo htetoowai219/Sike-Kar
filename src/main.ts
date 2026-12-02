@@ -2,12 +2,16 @@ import * as THREE from 'three';
 import './style.css';
 import {
   EventBus,
+  GameMode,
   GameOverReason,
   GameSettings,
   GameState,
   InputState,
   MobileControlScheme,
   PlatformMode,
+  SKILLS_CATALOG,
+  SkillId,
+  SurvivalDurationSec,
 } from './types';
 import { SoundEngine } from './audio/SoundEngine';
 import { SikeKarMesh } from './entities/SikeKarMesh';
@@ -16,9 +20,10 @@ import { SikeKarController } from './physics/SikeKarController';
 import { EffectsManager } from './fx/EffectsManager';
 import { ChaseCamera } from './camera/ChaseCamera';
 import { PoliceManager } from './entities/PoliceManager';
+import { SkillManager } from './skills/SkillManager';
 import { UIManager } from './ui/UIManager';
 
-const SETTINGS_STORAGE_KEY = 'sike_kar_settings_v1';
+const SETTINGS_STORAGE_KEY = 'sike_kar_settings_v2';
 
 function detectDefaultPlatform(): PlatformMode {
   if (window.matchMedia?.('(pointer: coarse)').matches) return 'mobile';
@@ -35,11 +40,21 @@ function loadSavedSettings(): GameSettings {
     reduceShake: false,
     platformMode: detectDefaultPlatform(),
     mobileControlScheme: 'joystick',
+    selectedMode: 'infinite',
+    survivalDuration: 180,
+    selectedSkill: 'boom',
   };
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(SETTINGS_STORAGE_KEY) ??
+      window.localStorage.getItem('sike_kar_settings_v1');
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const validSkill = parsed.selectedSkill && parsed.selectedSkill in SKILLS_CATALOG;
+    const validDur =
+      parsed.survivalDuration === 180 ||
+      parsed.survivalDuration === 300 ||
+      parsed.survivalDuration === 600;
     return {
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : defaults.muted,
       reduceShake: typeof parsed.reduceShake === 'boolean' ? parsed.reduceShake : defaults.reduceShake,
@@ -51,6 +66,12 @@ function loadSavedSettings(): GameSettings {
         parsed.mobileControlScheme === 'joystick' || parsed.mobileControlScheme === 'buttons'
           ? parsed.mobileControlScheme
           : defaults.mobileControlScheme,
+      selectedMode:
+        parsed.selectedMode === 'infinite' || parsed.selectedMode === 'survival'
+          ? parsed.selectedMode
+          : defaults.selectedMode,
+      survivalDuration: validDur ? parsed.survivalDuration! : defaults.survivalDuration,
+      selectedSkill: validSkill ? parsed.selectedSkill! : defaults.selectedSkill,
     };
   } catch {
     return defaults;
@@ -74,20 +95,25 @@ class SikeKarGame {
   private readonly player: SikeKarController;
   private readonly fx: EffectsManager;
   private readonly police: PoliceManager;
+  private readonly skills: SkillManager;
   private readonly ui: UIManager;
 
-  private state: GameState = 'title';
+  private state: GameState = 'landing';
   private settings: GameSettings = loadSavedSettings();
 
   private score = 0;
   private survivalTime = 0;
   private survivalScoreAccum = 0;
   private peakHeat = 1;
+  private nearestActiveCopDist = Infinity;
+  private extractionAnnounced = false;
 
   private readonly keys = new Set<string>();
   private bellQueued = false;
+  private skillQueued = false;
   private prevGamepadPause = false;
   private prevGamepadBell = false;
+  private prevGamepadSkill = false;
 
   private lastTimestamp = performance.now();
   private elapsedTime = 0;
@@ -97,7 +123,6 @@ class SikeKarGame {
     const appEl = document.getElementById('app')!;
     const uiRootEl = document.getElementById('ui-root')!;
 
-    // Renderer (cap DPR slightly tighter on mobile for steady 60 FPS)
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     const maxDpr = this.settings.platformMode === 'mobile' ? 1.75 : 2;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxDpr));
@@ -108,10 +133,9 @@ class SikeKarGame {
     this.renderer.toneMappingExposure = 1.08;
     appEl.appendChild(this.renderer.domElement);
 
-    // Scene & Golden-hour Yangon atmosphere
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xf4b678);
-    this.scene.fog = new THREE.FogExp2(0xebb076, 0.0055);
+    this.scene.fog = new THREE.FogExp2(0xebb076, 0.0046);
 
     this.setupLighting();
 
@@ -124,8 +148,13 @@ class SikeKarGame {
     this.fx = new EffectsManager(this.scene);
     this.player = new SikeKarController(this.sikeKarMesh, this.bus, this.sound);
     this.police = new PoliceManager(this.scene, this.world, this.bus, this.fx, this.sound);
+    this.skills = new SkillManager(this.scene, this.bus, this.sound, this.fx);
 
     this.ui = new UIManager(uiRootEl, this.bus, {
+      onOpenSetup: () => this.openScreen('setup'),
+      onOpenSkills: () => this.openScreen('skills'),
+      onOpenSettings: () => this.openScreen('settings'),
+      onBackToLanding: () => this.goToLanding(),
       onStartGame: () => this.startGame(),
       onResumeGame: () => this.resumeGame(),
       onRestartGame: () => this.startGame(),
@@ -134,6 +163,12 @@ class SikeKarGame {
       onToggleReduceShake: () => this.toggleReduceShake(),
       onSetPlatformMode: (mode) => this.setPlatformMode(mode),
       onSetMobileControlScheme: (scheme) => this.setMobileControlScheme(scheme),
+      onSetGameMode: (mode) => this.setGameMode(mode),
+      onSetSurvivalDuration: (sec) => this.setSurvivalDuration(sec),
+      onSetSkill: (skill) => this.setSkill(skill),
+      onActivateSkill: () => {
+        if (this.state === 'playing') this.skillQueued = true;
+      },
       onRingBell: () => {
         this.bellQueued = true;
       },
@@ -154,22 +189,29 @@ class SikeKarGame {
 
     this.bindInputListeners();
     this.bus.emit('settingsChanged', this.settings);
-    this.ui.setGameState('title');
+    this.ui.setGameState('landing');
 
-    // Expose read-only state snapshot for inspection/testing
     window.__SIKE_KAR_DEBUG__ = () => ({
       state: this.state,
       fps: Math.round(this.fps),
-      score: Math.floor(this.score),
+      mode: this.settings.selectedMode,
+      survivalDuration: this.settings.survivalDuration,
       survivalTime: Number(this.survivalTime.toFixed(2)),
+      extractionActive: this.world.isExtractionActive(),
+      score: Math.floor(this.score),
       heat: this.police.heatLevel,
       copsJuked: this.police.copsJuked,
       activeCops: this.police.units.length,
       bustedProgress: Number(this.police.bustedProgress.toFixed(1)),
+      tarPuddles: this.world.tarPuddles.length,
+      skill: this.skills.getHudState(
+        this.nearestActiveCopDist < 6.0 || this.player.timeSincePoliceHit < 1.2,
+      ),
       settings: { ...this.settings },
       touchInput: this.ui.getTouchInput(),
       player: {
         x: Number(this.player.position.x.toFixed(3)),
+        y: Number(this.player.position.y.toFixed(3)),
         z: Number(this.player.position.z.toFixed(3)),
         yaw: Number(this.player.yaw.toFixed(4)),
         moveYaw: Number(this.player.moveYaw.toFixed(4)),
@@ -179,6 +221,7 @@ class SikeKarGame {
         driftCharge: Number(this.player.driftCharge.toFixed(1)),
         boostTimer: Number(this.player.boostTimer.toFixed(2)),
         health: Number(this.player.health.toFixed(1)),
+        tarExposure: Number(this.player.tarExposure.toFixed(2)),
       },
     });
 
@@ -194,8 +237,8 @@ class SikeKarGame {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 230;
-    const d = 95;
+    sun.shadow.camera.far = 260;
+    const d = 115;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
@@ -230,6 +273,8 @@ class SikeKarGame {
         this.toggleMute();
       } else if (code === 'KeyB' && this.state === 'playing') {
         this.bellQueued = true;
+      } else if ((code === 'KeyE' || code === 'KeyQ') && this.state === 'playing') {
+        this.skillQueued = true;
       }
     });
 
@@ -242,21 +287,48 @@ class SikeKarGame {
     });
   }
 
+  private openScreen(screen: 'setup' | 'skills' | 'settings'): void {
+    this.state = screen;
+    this.ui.setGameState(screen);
+  }
+
+  private goToLanding(): void {
+    this.sound.updateContinuous(0.016, 0, 0, 999, false);
+    this.fx.reset();
+    this.world.resetDynamicState();
+    this.player.reset();
+    this.police.reset();
+    this.skills.reset(this.settings.selectedSkill);
+    this.state = 'landing';
+    this.ui.setGameState('landing');
+  }
+
   private startGame(): void {
     this.sound.unlock();
     this.score = 0;
     this.survivalTime = 0;
     this.survivalScoreAccum = 0;
     this.peakHeat = 1;
+    this.nearestActiveCopDist = Infinity;
+    this.extractionAnnounced = false;
+    this.skillQueued = false;
+    this.bellQueued = false;
+
     this.fx.reset();
+    this.world.resetDynamicState();
     this.player.reset();
     this.police.reset();
+    this.skills.reset(this.settings.selectedSkill);
     this.chaseCam.reset(this.player.position, this.player.yaw);
     this.ui.resetScoreDisplay();
 
     this.state = 'playing';
     this.ui.setGameState('playing');
-    this.bus.emit('popup', { text: 'OUTRUN THE POLICE!', tone: 'gold' });
+    const startText =
+      this.settings.selectedMode === 'survival'
+        ? `SURVIVE ${this.settings.survivalDuration / 60} MIN!`
+        : 'OUTRUN THE POLICE!';
+    this.bus.emit('popup', { text: startText, tone: 'gold' });
     this.sound.playBell();
     this.sikeKarMesh.triggerBellAnimation();
   }
@@ -278,12 +350,17 @@ class SikeKarGame {
   private triggerGameOver(reason: GameOverReason): void {
     this.state = 'gameover';
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
+    if (reason === 'survived') {
+      this.score += 1000;
+      this.sound.playJuke();
+    }
     this.ui.setGameState('gameover', {
       score: this.score,
       survivalTime: this.survivalTime,
       bestDrift: this.player.bestDriftScore,
       copsJuked: this.police.copsJuked,
       peakHeat: this.peakHeat,
+      mode: this.settings.selectedMode,
       reason,
     });
   }
@@ -321,6 +398,21 @@ class SikeKarGame {
     this.saveAndEmitSettings();
   }
 
+  private setGameMode(mode: GameMode): void {
+    this.settings.selectedMode = mode;
+    this.saveAndEmitSettings();
+  }
+
+  private setSurvivalDuration(sec: SurvivalDurationSec): void {
+    this.settings.survivalDuration = sec;
+    this.saveAndEmitSettings();
+  }
+
+  private setSkill(skill: SkillId): void {
+    this.settings.selectedSkill = skill;
+    this.saveAndEmitSettings();
+  }
+
   private sampleInput(): InputState {
     const touch = this.ui.getTouchInput();
 
@@ -347,8 +439,9 @@ class SikeKarGame {
     const lookBack = this.keys.has('KeyC') || touch.lookBack;
     let bellPressed = this.bellQueued;
     this.bellQueued = false;
+    let skillPressed = this.skillQueued;
+    this.skillQueued = false;
 
-    // Optional Gamepad support
     const gp = navigator.getGamepads?.()?.[0];
     if (gp) {
       const dead = (v: number) => (Math.abs(v) < 0.18 ? 0 : v);
@@ -362,6 +455,10 @@ class SikeKarGame {
       if (gpBell && !this.prevGamepadBell) bellPressed = true;
       this.prevGamepadBell = gpBell;
 
+      const gpSkill = Boolean(gp.buttons[3]?.pressed || gp.buttons[5]?.pressed);
+      if (gpSkill && !this.prevGamepadSkill) skillPressed = true;
+      this.prevGamepadSkill = gpSkill;
+
       const gpPause = Boolean(gp.buttons[9]?.pressed);
       if (gpPause && !this.prevGamepadPause) {
         if (this.state === 'playing') this.pauseGame();
@@ -370,7 +467,7 @@ class SikeKarGame {
       this.prevGamepadPause = gpPause;
     }
 
-    return { throttle, brake, steer, drift, lookBack, bellPressed };
+    return { throttle, brake, steer, drift, lookBack, bellPressed, skillPressed };
   }
 
   private loop(now: number): void {
@@ -380,7 +477,12 @@ class SikeKarGame {
     this.lastTimestamp = now;
     this.fps = THREE.MathUtils.lerp(this.fps, 1 / rawDt, 0.1);
 
-    if (this.state === 'title') {
+    if (
+      this.state === 'landing' ||
+      this.state === 'setup' ||
+      this.state === 'skills' ||
+      this.state === 'settings'
+    ) {
       this.elapsedTime += rawDt;
       this.world.update(rawDt, this.elapsedTime, this.player.position);
       this.sikeKarMesh.updateVisuals(rawDt, 0, 0, this.player.rollAngle, 0, 0);
@@ -394,13 +496,11 @@ class SikeKarGame {
       return;
     }
 
-    // Playing state (apply hit-stop time scale safely)
     const timeScale = this.fx.getTimeScale();
     const dt = rawDt * timeScale;
     this.elapsedTime += dt;
     this.survivalTime += rawDt;
 
-    // Passive survival score (+15 pts/sec)
     this.survivalScoreAccum += rawDt * 15;
     if (this.survivalScoreAccum >= 1) {
       const whole = Math.floor(this.survivalScoreAccum);
@@ -413,6 +513,15 @@ class SikeKarGame {
     if (input.bellPressed) {
       this.sound.playBell();
       this.sikeKarMesh.triggerBellAnimation();
+    }
+    if (input.skillPressed) {
+      this.skills.tryActivate(
+        this.player,
+        this.police,
+        this.world,
+        this.nearestActiveCopDist,
+        (trauma) => this.chaseCam.addTrauma(trauma),
+      );
     }
 
     const { driftSlipRatio } = this.player.update(dt, input, this.world, {
@@ -432,14 +541,42 @@ class SikeKarGame {
         this.fx.spawnImpactBurst(pos, 6);
         this.chaseCam.addTrauma(0.1);
       },
+      onCrateShatter: (pos) => {
+        this.fx.spawnImpactBurst(pos, 14);
+        this.chaseCam.addTrauma(0.24);
+      },
+      onJumpLand: (pos) => {
+        this.fx.spawnImpactBurst(pos, 8);
+        this.chaseCam.addTrauma(0.14);
+      },
+      onLaphetYayCollected: () => {
+        this.skills.reduceCooldownByFraction(0.4);
+      },
       onSkidPoint: (wheels, intensity) => {
         this.fx.addSkidMarks(wheels, this.player.yaw, intensity);
       },
     });
 
-    const policeResult = this.police.update(dt, this.player, (trauma) => {
-      this.chaseCam.addTrauma(trauma);
-    });
+    const heatIntervalSec =
+      this.settings.selectedMode === 'survival' ? this.settings.survivalDuration / 5 : 30;
+
+    const policeResult = this.police.update(
+      dt,
+      this.player,
+      heatIntervalSec,
+      this.skills.isInvisible(),
+      (trauma) => this.chaseCam.addTrauma(trauma),
+    );
+    this.nearestActiveCopDist = policeResult.nearestActiveDist;
+
+    this.skills.update(
+      dt,
+      this.player,
+      this.police,
+      this.world,
+      this.nearestActiveCopDist,
+      (trauma) => this.chaseCam.addTrauma(trauma),
+    );
 
     this.world.update(dt, this.elapsedTime, this.player.position);
     this.fx.update(dt);
@@ -463,9 +600,26 @@ class SikeKarGame {
       this.world,
     );
 
+    // Survival timer & Extraction Zone handling
+    let displayClockSec = this.survivalTime;
+    if (this.settings.selectedMode === 'survival') {
+      const remaining = Math.max(0, this.settings.survivalDuration - this.survivalTime);
+      displayClockSec = remaining;
+      if (remaining <= 0 && !this.extractionAnnounced) {
+        this.extractionAnnounced = true;
+        this.world.setExtractionActive(true);
+        this.sound.playJuke();
+        this.bus.emit('popup', { text: 'TIMER DONE! EXTRACT AT PAGODA!', tone: 'heal' });
+      }
+      if (this.world.isExtractionActive()) {
+        const dist = this.player.position.distanceTo(this.world.extractionPos);
+        this.bus.emit('extractionChanged', { active: true, distMeters: dist });
+      }
+    }
+
     this.ui.updateLiveWidgets(
       this.player.speed,
-      this.survivalTime,
+      displayClockSec,
       this.player.rollAngle,
       this.player.position.x,
       this.player.position.z,
@@ -476,8 +630,10 @@ class SikeKarGame {
 
     this.renderer.render(this.scene, this.chaseCam.camera);
 
-    // Check Game Over conditions
-    if (policeResult.busted) {
+    // End conditions
+    if (this.settings.selectedMode === 'survival' && this.world.isInsideExtractionZone(this.player.position)) {
+      this.triggerGameOver('survived');
+    } else if (policeResult.busted) {
       this.triggerGameOver('busted');
     } else if (this.player.health <= 0) {
       this.triggerGameOver('wrecked');

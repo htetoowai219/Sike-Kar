@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AABB, RoadNode, WORLD_HALF_SIZE } from '../types';
+import { AABB, RoadNode, WORLD_HALF_SIZE, normalizeAngle } from '../types';
 
 export interface KnockableProp {
   mesh: THREE.Object3D;
@@ -26,6 +26,48 @@ export interface AlleyMarker {
   z2: number;
 }
 
+export interface BreakableCrate {
+  group: THREE.Group;
+  pos: THREE.Vector3;
+  radius: number;
+  broken: boolean;
+  respawnTimer: number;
+}
+
+export interface TollGate {
+  group: THREE.Group;
+  armPivot: THREE.Group;
+  beaconMat: THREE.MeshStandardMaterial;
+  x: number;
+  z: number;
+  /** 'x' = barrier spans along X (blocks N/S road); 'z' = barrier spans along Z (blocks E/W road) */
+  spanAxis: 'x' | 'z';
+  halfSpan: number;
+  phaseOffset: number;
+  armAngle: number;
+  isClosed: boolean;
+}
+
+export interface JumpRamp {
+  group: THREE.Group;
+  x: number;
+  z: number;
+  /** World yaw of the ramp's upward launch direction (-sin(yaw), -cos(yaw)) */
+  launchYaw: number;
+  halfWidth: number;
+  halfLength: number;
+}
+
+export interface TarPuddle {
+  mesh: THREE.Mesh;
+  x: number;
+  z: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  ownerGraceTimer: number;
+}
+
 export interface CollisionResult {
   collided: boolean;
   impactSpeed: number;
@@ -33,7 +75,7 @@ export interface CollisionResult {
   normalZ: number;
 }
 
-const AVENUE_COORDS = [-96, -48, 0, 48, 96];
+export const AVENUE_COORDS = [-144, -96, -48, 0, 48, 96, 144];
 const AVENUE_HALF_WIDTH = 7.0;
 const PAGODA_COLLISION_RADIUS = 14.2;
 
@@ -56,7 +98,7 @@ function createAsphaltTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(42, 42);
+  tex.repeat.set(64, 64);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -69,12 +111,10 @@ function createFacadeTexture(baseHex: string, shutterHex: string): THREE.CanvasT
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 128, 128);
 
-  // Subtle horizontal plaster molding bands
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.fillRect(0, 42, 128, 4);
   ctx.fillRect(0, 86, 128, 4);
 
-  // Colonial shuttered windows
   for (let row = 0; row < 2; row++) {
     const wy = 12 + row * 44;
     for (let col = 0; col < 3; col++) {
@@ -87,7 +127,6 @@ function createFacadeTexture(baseHex: string, shutterHex: string): THREE.CanvasT
     }
   }
 
-  // Ground floor shopfront
   ctx.fillStyle = 'rgba(20, 14, 10, 0.25)';
   ctx.fillRect(10, 94, 108, 34);
 
@@ -106,6 +145,15 @@ export class TownWorld {
   readonly roadNodes: RoadNode[] = [];
   readonly alleyLines: AlleyMarker[] = [];
 
+  readonly crates: BreakableCrate[] = [];
+  readonly tollGates: TollGate[] = [];
+  readonly ramps: JumpRamp[] = [];
+  readonly tarPuddles: TarPuddle[] = [];
+
+  readonly extractionPos = new THREE.Vector3(0, 0, -22);
+  private extractionGroup!: THREE.Group;
+  private extractionActive = false;
+
   private pickupPositions: THREE.Vector3[] = [
     new THREE.Vector3(-48, 0, -48),
     new THREE.Vector3(48, 0, -48),
@@ -115,12 +163,24 @@ export class TownWorld {
     new THREE.Vector3(96, 0, 0),
     new THREE.Vector3(-96, 0, 0),
     new THREE.Vector3(0, 0, 96),
+    new THREE.Vector3(-144, 0, -96),
+    new THREE.Vector3(144, 0, -96),
+    new THREE.Vector3(-144, 0, 96),
+    new THREE.Vector3(144, 0, 96),
+    new THREE.Vector3(0, 0, -144),
+    new THREE.Vector3(0, 0, 144),
   ];
 
   private sharedPropMatWood = new THREE.MeshStandardMaterial({ color: 0x9b6636, roughness: 0.78 });
   private sharedPropMatRed = new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.5 });
   private sharedPropMatBlue = new THREE.MeshStandardMaterial({ color: 0x2c6fb8, roughness: 0.5 });
   private sharedPropMatBamboo = new THREE.MeshStandardMaterial({ color: 0xd6b46b, roughness: 0.85 });
+  private sharedTarMat = new THREE.MeshStandardMaterial({
+    color: 0x101014,
+    roughness: 0.18,
+    metalness: 0.35,
+  });
+  private tarGeo = new THREE.CylinderGeometry(2.65, 2.75, 0.05, 16);
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
@@ -130,12 +190,15 @@ export class TownWorld {
     this.buildOuterPerimeter();
     this.buildRoadGraph();
     this.buildKnockableProps();
+    this.buildBreakableCrates();
+    this.buildTollGates();
+    this.buildRamps();
     this.buildPickups();
+    this.buildExtractionZone();
   }
 
   private buildGroundAndRoads(): void {
-    // Base asphalt ground
-    const groundGeo = new THREE.PlaneGeometry(310, 310);
+    const groundGeo = new THREE.PlaneGeometry(490, 490);
     const groundMat = new THREE.MeshStandardMaterial({
       map: createAsphaltTexture(),
       roughness: 0.92,
@@ -146,7 +209,6 @@ export class TownWorld {
     ground.receiveShadow = true;
     this.group.add(ground);
 
-    // Road center dashed markings along main avenues
     const lineMat = new THREE.MeshStandardMaterial({
       color: 0xf2c96b,
       roughness: 0.6,
@@ -154,14 +216,14 @@ export class TownWorld {
     const dashGeo = new THREE.PlaneGeometry(0.32, 4.2);
 
     for (const coord of AVENUE_COORDS) {
-      for (let t = -124; t <= 124; t += 10) {
-        // Skip central roundabout plaza
-        if (Math.hypot(coord, t) < 31) continue;
-        const dashZ = new THREE.Mesh(dashGeo, lineMat);
-        dashZ.rotation.x = -Math.PI / 2;
-        dashZ.position.set(coord, 0.015, t);
-        dashZ.receiveShadow = true;
-        this.group.add(dashZ);
+      for (let t = -204; t <= 204; t += 10) {
+        if (Math.hypot(coord, t) >= 31) {
+          const dashZ = new THREE.Mesh(dashGeo, lineMat);
+          dashZ.rotation.x = -Math.PI / 2;
+          dashZ.position.set(coord, 0.015, t);
+          dashZ.receiveShadow = true;
+          this.group.add(dashZ);
+        }
 
         if (Math.hypot(t, coord) >= 31) {
           const dashX = new THREE.Mesh(dashGeo, lineMat);
@@ -174,7 +236,6 @@ export class TownWorld {
       }
     }
 
-    // Ring road painted circle around Golden Pagoda
     const ringLine = new THREE.Mesh(
       new THREE.RingGeometry(21.8, 22.25, 48),
       new THREE.MeshStandardMaterial({ color: 0xf5d478, roughness: 0.7, side: THREE.DoubleSide }),
@@ -198,7 +259,6 @@ export class TownWorld {
       emissiveIntensity: 0.25,
     });
 
-    // Roundabout curb & garden ring
     const curb = new THREE.Mesh(new THREE.CylinderGeometry(14.3, 14.6, 0.42, 32), stoneMat);
     curb.position.y = 0.21;
     curb.receiveShadow = true;
@@ -210,7 +270,6 @@ export class TownWorld {
     lawn.receiveShadow = true;
     pagoda.add(lawn);
 
-    // Stepped octagonal plinth
     const base1 = new THREE.Mesh(new THREE.CylinderGeometry(9.2, 10.2, 1.8, 8), stoneMat);
     base1.position.y = 1.2;
     base1.castShadow = true;
@@ -227,7 +286,6 @@ export class TownWorld {
     base3.castShadow = true;
     pagoda.add(base3);
 
-    // Bell-shaped Zedi dome + ringed spire + Hti umbrella
     const bell = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 4.9, 6.5, 24), goldMat);
     bell.position.y = 8.6;
     bell.castShadow = true;
@@ -242,7 +300,6 @@ export class TownWorld {
     hti.position.y = 21.4;
     pagoda.add(hti);
 
-    // Warm golden uplight on the stupa
     const pagodaGlow = new THREE.PointLight(0xffcf6b, 40, 42, 1.5);
     pagodaGlow.position.set(0, 10, 0);
     pagoda.add(pagodaGlow);
@@ -255,11 +312,11 @@ export class TownWorld {
     const awningMatTeal = new THREE.MeshStandardMaterial({ color: 0x26756b, roughness: 0.65 });
 
     const palette = [
-      { wall: '#e8c488', shutter: '#2f5d50' }, // Ochre + Jade shutters
-      { wall: '#d98a6c', shutter: '#264653' }, // Terracotta + Deep Teal
-      { wall: '#b8d8c0', shutter: '#6e342b' }, // Colonial Mint + Mahogany
-      { wall: '#ebd9c5', shutter: '#2b4f78' }, // Cream + Cobalt
-      { wall: '#9fc5d6', shutter: '#853c2e' }, // Sky pastel + Brick
+      { wall: '#e8c488', shutter: '#2f5d50' },
+      { wall: '#d98a6c', shutter: '#264653' },
+      { wall: '#b8d8c0', shutter: '#6e342b' },
+      { wall: '#ebd9c5', shutter: '#2b4f78' },
+      { wall: '#9fc5d6', shutter: '#853c2e' },
     ];
     const facadeMats = palette.map(
       (p) =>
@@ -270,12 +327,14 @@ export class TownWorld {
     );
 
     const spans: [number, number][] = [
-      [-134, -103],
+      [-210, -151],
+      [-137, -103],
       [-89, -55],
       [-41, -7],
       [7, 41],
       [55, 89],
-      [103, 134],
+      [103, 137],
+      [151, 210],
     ];
 
     let colorIdx = 0;
@@ -287,9 +346,8 @@ export class TownWorld {
         const cx = (x0 + x1) * 0.5;
         const cz = (z0 + z1) * 0.5;
 
-        // Carve out central roundabout plaza (4 inner quadrants have center at (±24, ±24), hypot = 33.94)
+        // Carve out central roundabout plaza
         if (Math.hypot(cx, cz) < 36) {
-          // Only keep outer corner slices [22..40] / [-40..-22] so the 28m ring road is completely open
           const outerX = cx > 0 ? 31 : -31;
           const outerZ = cz > 0 ? 31 : -31;
           this.addShophouseCluster(
@@ -305,9 +363,9 @@ export class TownWorld {
           continue;
         }
 
-        // Split selected inner city blocks with Narrow Sike-Kar Shortcut Alleys (width = 5.2m)
-        const isInnerBlock = ix >= 1 && ix <= 4 && iz >= 1 && iz <= 4;
-        if (isInnerBlock && (ix + iz) % 2 === 0) {
+        // Split selected inner & mid city blocks with Narrow Sike-Kar Shortcut Alleys (width = 5.2m)
+        const isInnerOrMid = ix >= 1 && ix <= 6 && iz >= 1 && iz <= 6;
+        if (isInnerOrMid && (ix + iz) % 2 === 0) {
           const alleyWidth = 5.2;
           const splitAlongX = ix % 2 === 1;
           if (splitAlongX) {
@@ -376,7 +434,6 @@ export class TownWorld {
           );
         }
 
-        // Add tropical palms / tea shop umbrellas near corners
         if ((ix + iz) % 2 === 1) {
           this.addPalmTree(x0 - 1.6, z0 - 1.6);
         } else {
@@ -402,13 +459,11 @@ export class TownWorld {
     const cx = (x0 + x1) * 0.5;
     const cz = (z0 + z1) * 0.5;
 
-    // Raised concrete sidewalk pad
     const pad = new THREE.Mesh(new THREE.BoxGeometry(w, 0.22, d), sidewalkMat);
     pad.position.set(cx, 0.11, cz);
     pad.receiveShadow = true;
     this.group.add(pad);
 
-    // Building core inset slightly from sidewalk edge
     const bw = w - 2.2;
     const bd = d - 2.2;
     const bh = 7.5 + ((Math.abs(Math.round(cx + cz)) * 7) % 6);
@@ -418,19 +473,16 @@ export class TownWorld {
     bldg.receiveShadow = true;
     this.group.add(bldg);
 
-    // Slanted terracotta roof cap
     const roof = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.5, 0.55, bd + 0.5), roofMat);
     roof.position.set(cx, 0.22 + bh + 0.27, cz);
     roof.castShadow = true;
     this.group.add(roof);
 
-    // Shopfront awning overhang
     const awning = new THREE.Mesh(new THREE.BoxGeometry(bw + 1.1, 0.18, bd + 1.1), awningMat);
     awning.position.set(cx, 3.1, cz);
     awning.castShadow = true;
     this.group.add(awning);
 
-    // Register solid AABB collider matching building footprint
     this.colliders.push({
       minX: cx - bw * 0.5,
       maxX: cx + bw * 0.5,
@@ -536,7 +588,6 @@ export class TownWorld {
   }
 
   private buildRoadGraph(): void {
-    // 5x5 grid intersections on main avenues, skipping (0,0) and routing around pagoda ring
     const indexMap = new Map<string, number>();
     const addNode = (x: number, z: number): number => {
       const key = `${x},${z}`;
@@ -553,7 +604,6 @@ export class TownWorld {
       if (!this.roadNodes[b].neighbors.includes(a)) this.roadNodes[b].neighbors.push(a);
     };
 
-    // Grid nodes excluding center (0,0)
     for (const x of AVENUE_COORDS) {
       for (const z of AVENUE_COORDS) {
         if (x === 0 && z === 0) continue;
@@ -561,7 +611,6 @@ export class TownWorld {
       }
     }
 
-    // Ring road nodes around pagoda at radius 22
     const rN = addNode(0, -22);
     const rE = addNode(22, 0);
     const rS = addNode(0, 22);
@@ -580,7 +629,6 @@ export class TownWorld {
     connect(rW, rNW);
     connect(rNW, rN);
 
-    // Connect outer grid edges along avenues
     for (let i = 0; i < AVENUE_COORDS.length; i++) {
       for (let j = 0; j < AVENUE_COORDS.length; j++) {
         const x = AVENUE_COORDS[i];
@@ -603,7 +651,6 @@ export class TownWorld {
       }
     }
 
-    // Link cardinal avenues to pagoda ring nodes
     connect(indexMap.get('0,-48')!, rN);
     connect(indexMap.get('48,0')!, rE);
     connect(indexMap.get('0,48')!, rS);
@@ -611,7 +658,6 @@ export class TownWorld {
   }
 
   private buildKnockableProps(): void {
-    // Place colorful tea stools, bamboo baskets, and market crates near avenue corners
     const stoolGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.42, 8);
     const crateGeo = new THREE.BoxGeometry(0.65, 0.55, 0.65);
     const basketGeo = new THREE.CylinderGeometry(0.34, 0.24, 0.46, 10);
@@ -624,7 +670,7 @@ export class TownWorld {
           const sideZ = k === 0 ? 8.2 : -8.2;
           const px = ax + sideX;
           const pz = az + sideZ;
-          if (Math.abs(px) > 130 || Math.abs(pz) > 130) continue;
+          if (Math.abs(px) > WORLD_HALF_SIZE - 8 || Math.abs(pz) > WORLD_HALF_SIZE - 8) continue;
 
           const variant = (Math.abs(ax + az) + k) % 3;
           let mesh: THREE.Mesh;
@@ -659,6 +705,197 @@ export class TownWorld {
     }
   }
 
+  private buildBreakableCrates(): void {
+    const crateSpots: [number, number][] = [
+      [-48, -24],
+      [48, -24],
+      [-48, 24],
+      [48, 24],
+      [-24, -48],
+      [24, -48],
+      [-24, 48],
+      [24, 48],
+      [-96, -24],
+      [96, -24],
+      [-96, 72],
+      [96, 72],
+      [-72, -96],
+      [72, -96],
+      [-72, 96],
+      [72, 96],
+      [-144, -48],
+      [144, 48],
+      [-48, -144],
+      [48, 144],
+      [-120, 0],
+      [120, 0],
+    ];
+
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0xa86f38, roughness: 0.8 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf5b942, roughness: 0.5 });
+
+    for (const [cx, cz] of crateSpots) {
+      const g = new THREE.Group();
+      g.position.set(cx, 0, cz);
+
+      const box1 = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.05, 1.4), boxMat);
+      box1.position.y = 0.525;
+      box1.castShadow = true;
+      box1.receiveShadow = true;
+
+      const band = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.2, 1.44), stripeMat);
+      band.position.y = 0.65;
+
+      const topBox = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.65, 0.8), boxMat);
+      topBox.position.set(0.1, 1.35, -0.05);
+      topBox.rotation.y = 0.35;
+      topBox.castShadow = true;
+
+      g.add(box1, band, topBox);
+      this.group.add(g);
+
+      this.crates.push({
+        group: g,
+        pos: new THREE.Vector3(cx, 0, cz),
+        radius: 1.25,
+        broken: false,
+        respawnTimer: 0,
+      });
+    }
+  }
+
+  private buildTollGates(): void {
+    // Toll gates placed across mid-avenue segments; staggered phases so routes stay dynamic
+    const gateSpecs: { x: number; z: number; spanAxis: 'x' | 'z'; phase: number }[] = [
+      { x: 0, z: -72, spanAxis: 'x', phase: 0 },
+      { x: 0, z: 72, spanAxis: 'x', phase: 4.5 },
+      { x: -72, z: 0, spanAxis: 'z', phase: 2.2 },
+      { x: 72, z: 0, spanAxis: 'z', phase: 7.0 },
+      { x: -48, z: -72, spanAxis: 'x', phase: 5.5 },
+      { x: 48, z: 72, spanAxis: 'x', phase: 1.2 },
+      { x: -96, z: -48, spanAxis: 'x', phase: 8.4 },
+      { x: 96, z: 48, spanAxis: 'x', phase: 3.7 },
+      { x: -120, z: -96, spanAxis: 'z', phase: 6.1 },
+      { x: 120, z: 96, spanAxis: 'z', phase: 9.8 },
+      { x: 0, z: -120, spanAxis: 'x', phase: 10.5 },
+      { x: 0, z: 120, spanAxis: 'x', phase: 2.9 },
+    ];
+
+    const boothMat = new THREE.MeshStandardMaterial({ color: 0x3b4858, roughness: 0.65 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f4f6, roughness: 0.45 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xd9352b, roughness: 0.45 });
+
+    for (const spec of gateSpecs) {
+      const g = new THREE.Group();
+      g.position.set(spec.x, 0, spec.z);
+      if (spec.spanAxis === 'z') {
+        g.rotation.y = Math.PI / 2;
+      }
+
+      // Booth post at local (-6.6, 0, 0) outside lane
+      const booth = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.2, 1.1), boothMat);
+      booth.position.set(-6.4, 1.1, 0);
+      booth.castShadow = true;
+      g.add(booth);
+
+      const beaconMat = new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        emissive: 0x22c55e,
+        emissiveIntensity: 1.5,
+      });
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), beaconMat);
+      beacon.position.set(-6.4, 2.45, 0);
+      g.add(beacon);
+
+      // Pivoting striped gate arm spanning from x = -5.8 to x = +5.8
+      const armPivot = new THREE.Group();
+      armPivot.position.set(-5.8, 1.1, 0);
+      g.add(armPivot);
+
+      const segLen = 1.45;
+      for (let s = 0; s < 8; s++) {
+        const seg = new THREE.Mesh(
+          new THREE.BoxGeometry(segLen, 0.22, 0.18),
+          s % 2 === 0 ? redMat : whiteMat,
+        );
+        seg.position.set(segLen * (s + 0.5), 0, 0);
+        seg.castShadow = true;
+        armPivot.add(seg);
+      }
+
+      this.group.add(g);
+      this.tollGates.push({
+        group: g,
+        armPivot,
+        beaconMat,
+        x: spec.x,
+        z: spec.z,
+        spanAxis: spec.spanAxis,
+        halfSpan: 6.2,
+        phaseOffset: spec.phase,
+        armAngle: 1.38,
+        isClosed: false,
+      });
+    }
+  }
+
+  private buildRamps(): void {
+    // Street plank ramps placed along avenues (several right in front of toll gates!)
+    const rampSpecs: { x: number; z: number; launchYaw: number }[] = [
+      { x: -3.2, z: -60, launchYaw: 0 }, // launches North (-Z) toward gate at (0, -72)
+      { x: 3.2, z: 60, launchYaw: Math.PI }, // launches South (+Z) toward gate at (0, 72)
+      { x: -60, z: 3.2, launchYaw: Math.PI * 0.5 }, // launches West (-X)
+      { x: 60, z: -3.2, launchYaw: -Math.PI * 0.5 }, // launches East (+X)
+      { x: -48, z: -8, launchYaw: 0 },
+      { x: 48, z: 8, launchYaw: Math.PI },
+      { x: -96, z: -34, launchYaw: 0 },
+      { x: 96, z: 34, launchYaw: Math.PI },
+      { x: -16, z: -96, launchYaw: -Math.PI * 0.5 },
+      { x: 16, z: 96, launchYaw: Math.PI * 0.5 },
+    ];
+
+    const plankMat = new THREE.MeshStandardMaterial({ color: 0xb67b3e, roughness: 0.75 });
+    const chevronMat = new THREE.MeshStandardMaterial({
+      color: 0xf5b942,
+      emissive: 0x5c3a00,
+      emissiveIntensity: 0.35,
+    });
+
+    for (const spec of rampSpecs) {
+      const g = new THREE.Group();
+      g.position.set(spec.x, 0, spec.z);
+      g.rotation.y = spec.launchYaw;
+
+      // Ramp wedge rising toward local -Z
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.22, 5.2), plankMat);
+      deck.position.set(0, 0.52, 0);
+      deck.rotation.x = 0.22; // tilts upward toward -Z
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      g.add(deck);
+
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.06, 1.0), chevronMat);
+      stripe.position.set(0, 0.85, -1.3);
+      stripe.rotation.x = 0.22;
+      g.add(stripe);
+
+      const support = new THREE.Mesh(new THREE.BoxGeometry(3.9, 1.05, 0.45), plankMat);
+      support.position.set(0, 0.525, -2.35);
+      support.castShadow = true;
+      g.add(support);
+
+      this.group.add(g);
+      this.ramps.push({
+        group: g,
+        x: spec.x,
+        z: spec.z,
+        launchYaw: spec.launchYaw,
+        halfWidth: 2.2,
+        halfLength: 2.7,
+      });
+    }
+  }
+
   private buildPickups(): void {
     const cupMat = new THREE.MeshStandardMaterial({
       color: 0x34d399,
@@ -678,7 +915,7 @@ export class TownWorld {
       depthWrite: false,
     });
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 10; i++) {
       const p = this.pickupPositions[i % this.pickupPositions.length];
       const group = new THREE.Group();
       group.position.set(p.x, 0, p.z);
@@ -702,6 +939,226 @@ export class TownWorld {
     }
   }
 
+  private buildExtractionZone(): void {
+    this.extractionGroup = new THREE.Group();
+    this.extractionGroup.position.copy(this.extractionPos);
+    this.extractionGroup.visible = false;
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffe07d,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.7, 36), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.05;
+
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xf5b942,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(6.1, 6.1, 36, 28, 1, true), beamMat);
+    beam.position.y = 18;
+
+    const light = new THREE.PointLight(0xffe07d, 55, 32, 1.4);
+    light.position.y = 4.5;
+
+    this.extractionGroup.add(ring, beam, light);
+    this.group.add(this.extractionGroup);
+  }
+
+  setExtractionActive(active: boolean): void {
+    this.extractionActive = active;
+    this.extractionGroup.visible = active;
+  }
+
+  isExtractionActive(): boolean {
+    return this.extractionActive;
+  }
+
+  isInsideExtractionZone(pos: THREE.Vector3): boolean {
+    if (!this.extractionActive) return false;
+    return Math.hypot(pos.x - this.extractionPos.x, pos.z - this.extractionPos.z) < 6.8;
+  }
+
+  resetDynamicState(): void {
+    // Clear tar puddles
+    for (const p of this.tarPuddles) {
+      this.group.remove(p.mesh);
+    }
+    this.tarPuddles.length = 0;
+
+    // Restore crates
+    for (const c of this.crates) {
+      c.broken = false;
+      c.respawnTimer = 0;
+      c.group.visible = true;
+    }
+
+    // Restore knocked props
+    for (const prop of this.props) {
+      prop.knocked = false;
+      prop.resetTimer = 0;
+      prop.pos.copy(prop.homePos);
+      prop.vel.set(0, 0, 0);
+      prop.angVel.set(0, 0, 0);
+      prop.mesh.position.copy(prop.homePos);
+      prop.mesh.rotation.set(0, 0, 0);
+    }
+
+    // Reset pickups
+    for (let i = 0; i < this.pickups.length; i++) {
+      const pk = this.pickups[i];
+      const p = this.pickupPositions[i % this.pickupPositions.length];
+      pk.pos.copy(p);
+      pk.group.position.set(p.x, 0, p.z);
+      pk.active = true;
+      pk.respawnTimer = 0;
+      pk.group.visible = true;
+    }
+
+    this.setExtractionActive(false);
+  }
+
+  spawnTarPuddle(x: number, z: number): void {
+    if (this.tarPuddles.length >= 65) {
+      const oldest = this.tarPuddles.shift()!;
+      this.group.remove(oldest.mesh);
+    }
+    const mesh = new THREE.Mesh(this.tarGeo, this.sharedTarMat);
+    mesh.position.set(x, 0.025, z);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    this.tarPuddles.push({
+      mesh,
+      x,
+      z,
+      radius: 2.65,
+      life: 14.0,
+      maxLife: 14.0,
+      ownerGraceTimer: 0.65,
+    });
+  }
+
+  isPointInTar(x: number, z: number, forPlayer = false): boolean {
+    for (const p of this.tarPuddles) {
+      if (forPlayer && p.ownerGraceTimer > 0) continue;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      if (dx * dx + dz * dz < p.radius * p.radius) return true;
+    }
+    return false;
+  }
+
+  checkCrateCollisions(
+    pos: THREE.Vector3,
+    yHeight: number,
+    radius: number,
+    onShatter?: (cratePos: THREE.Vector3) => void,
+  ): boolean {
+    if (yHeight > 0.75) return false;
+    let hit = false;
+    for (const c of this.crates) {
+      if (c.broken) continue;
+      const dx = pos.x - c.pos.x;
+      const dz = pos.z - c.pos.z;
+      const minD = radius + c.radius;
+      if (dx * dx + dz * dz < minD * minD) {
+        c.broken = true;
+        c.respawnTimer = 20.0;
+        c.group.visible = false;
+        hit = true;
+        onShatter?.(c.pos);
+      }
+    }
+    return hit;
+  }
+
+  checkTollGateCollision(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    yHeight: number,
+    radius: number,
+  ): CollisionResult {
+    if (yHeight >= 1.25) {
+      return { collided: false, impactSpeed: 0, normalX: 0, normalZ: 0 };
+    }
+
+    for (const gate of this.tollGates) {
+      if (!gate.isClosed) continue;
+      const halfX = gate.spanAxis === 'x' ? gate.halfSpan : 0.45;
+      const halfZ = gate.spanAxis === 'z' ? gate.halfSpan : 0.45;
+      const minX = gate.x - halfX;
+      const maxX = gate.x + halfX;
+      const minZ = gate.z - halfZ;
+      const maxZ = gate.z + halfZ;
+
+      const closestX = Math.max(minX, Math.min(pos.x, maxX));
+      const closestZ = Math.max(minZ, Math.min(pos.z, maxZ));
+      const dx = pos.x - closestX;
+      const dz = pos.z - closestZ;
+      const dSq = dx * dx + dz * dz;
+
+      if (dSq < radius * radius) {
+        let nx = 0;
+        let nz = 0;
+        let overlap = 0;
+        if (dSq > 1e-5) {
+          const d = Math.sqrt(dSq);
+          nx = dx / d;
+          nz = dz / d;
+          overlap = radius - d;
+        } else {
+          if (gate.spanAxis === 'x') {
+            nz = pos.z >= gate.z ? 1 : -1;
+            overlap = radius + 0.45;
+          } else {
+            nx = pos.x >= gate.x ? 1 : -1;
+            overlap = radius + 0.45;
+          }
+        }
+        pos.x += nx * overlap;
+        pos.z += nz * overlap;
+        const vn = vel.x * nx + vel.z * nz;
+        let impact = 0;
+        if (vn < 0) {
+          impact = -vn;
+          vel.x -= nx * vn * 1.25;
+          vel.z -= nz * vn * 1.25;
+        }
+        return { collided: true, impactSpeed: impact, normalX: nx, normalZ: nz };
+      }
+    }
+    return { collided: false, impactSpeed: 0, normalX: 0, normalZ: 0 };
+  }
+
+  checkRampLaunch(pos: THREE.Vector3, speed: number, moveYaw: number): number {
+    if (speed < 8.5) return 0;
+    for (const r of this.ramps) {
+      const dx = pos.x - r.x;
+      const dz = pos.z - r.z;
+      if (Math.abs(dx) > 3.8 && Math.abs(dz) > 3.8) continue;
+
+      // Transform into ramp local space (local -Z is launch forward)
+      const cos = Math.cos(-r.launchYaw);
+      const sin = Math.sin(-r.launchYaw);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+
+      if (Math.abs(lx) < r.halfWidth && lz > -r.halfLength && lz < -0.2) {
+        const yawDiff = Math.abs(normalizeAngle(moveYaw - r.launchYaw));
+        if (yawDiff < 1.15) {
+          return Math.min(12.5, 6.8 + speed * 0.24);
+        }
+      }
+    }
+    return 0;
+  }
+
   update(dt: number, elapsedTime: number, playerPos: THREE.Vector3): void {
     // Animate tea pickups
     for (const pk of this.pickups) {
@@ -712,7 +1169,6 @@ export class TownWorld {
       } else {
         pk.respawnTimer -= dt;
         if (pk.respawnTimer <= 0) {
-          // Respawn at a spot not right on top of player
           const candidates = this.pickupPositions.filter(
             (cand) => cand.distanceToSquared(playerPos) > 25 * 25,
           );
@@ -726,7 +1182,73 @@ export class TownWorld {
       }
     }
 
-    // Update knocked props physics & reset when far away
+    // Update periodic Toll Gate arms (13s cycle)
+    const cycle = 13.0;
+    for (const gate of this.tollGates) {
+      const t = (elapsedTime + gate.phaseOffset) % cycle;
+      if (t < 5.5) {
+        // Open
+        gate.armAngle = 1.38;
+        gate.isClosed = false;
+        gate.beaconMat.color.setHex(0x22c55e);
+        gate.beaconMat.emissive.setHex(0x22c55e);
+      } else if (t < 7.0) {
+        // Warning closing
+        const frac = (t - 5.5) / 1.5;
+        gate.armAngle = THREE.MathUtils.lerp(1.38, 0.0, frac);
+        gate.isClosed = frac > 0.65;
+        const flash = Math.floor(elapsedTime * 8) % 2 === 0;
+        gate.beaconMat.color.setHex(0xf59e0b);
+        gate.beaconMat.emissive.setHex(flash ? 0xf59e0b : 0x221100);
+      } else if (t < 12.0) {
+        // Closed
+        gate.armAngle = 0;
+        gate.isClosed = true;
+        gate.beaconMat.color.setHex(0xef4444);
+        gate.beaconMat.emissive.setHex(0xef4444);
+      } else {
+        // Opening
+        const frac = (t - 12.0) / 1.0;
+        gate.armAngle = THREE.MathUtils.lerp(0.0, 1.38, frac);
+        gate.isClosed = frac < 0.35;
+        gate.beaconMat.color.setHex(0x22c55e);
+        gate.beaconMat.emissive.setHex(0x22c55e);
+      }
+      gate.armPivot.rotation.z = gate.armAngle;
+    }
+
+    // Respawn broken crates when player is away
+    for (const c of this.crates) {
+      if (!c.broken) continue;
+      c.respawnTimer -= dt;
+      if (c.respawnTimer <= 0 && c.pos.distanceToSquared(playerPos) > 28 * 28) {
+        c.broken = false;
+        c.group.visible = true;
+      }
+    }
+
+    // Fade & expire Tar puddles
+    for (let i = this.tarPuddles.length - 1; i >= 0; i--) {
+      const p = this.tarPuddles[i];
+      p.life -= dt;
+      if (p.ownerGraceTimer > 0) p.ownerGraceTimer = Math.max(0, p.ownerGraceTimer - dt);
+      if (p.life <= 0) {
+        this.group.remove(p.mesh);
+        this.tarPuddles.splice(i, 1);
+      } else if (p.life < 1.5) {
+        const s = p.life / 1.5;
+        p.mesh.scale.set(s, 1, s);
+      }
+    }
+
+    // Extraction Zone pulse
+    if (this.extractionActive) {
+      this.extractionGroup.rotation.y = elapsedTime * 1.4;
+      const pulse = 1 + Math.sin(elapsedTime * 5) * 0.08;
+      this.extractionGroup.scale.set(pulse, 1, pulse);
+    }
+
+    // Update knocked props physics
     for (const prop of this.props) {
       if (!prop.knocked) continue;
       prop.resetTimer -= dt;
@@ -764,7 +1286,6 @@ export class TownWorld {
     let outNX = 0;
     let outNZ = 0;
 
-    // 1. World perimeter
     const limit = WORLD_HALF_SIZE - radius;
     if (pos.x < -limit) {
       pos.x = -limit;
@@ -801,7 +1322,6 @@ export class TownWorld {
       outNZ = -1;
     }
 
-    // 2. Central Golden Pagoda circular plinth
     const pagMinDist = PAGODA_COLLISION_RADIUS + radius;
     const pdSq = pos.x * pos.x + pos.z * pos.z;
     if (pdSq < pagMinDist * pagMinDist && pdSq > 1e-6) {
@@ -821,7 +1341,6 @@ export class TownWorld {
       outNZ = nz;
     }
 
-    // 3. Building AABBs
     for (const box of this.colliders) {
       const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
       const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
@@ -840,7 +1359,6 @@ export class TownWorld {
           nz = dz / dist;
           overlap = radius - dist;
         } else {
-          // Center inside AABB: push out nearest face
           const dl = Math.abs(pos.x - box.minX);
           const dr = Math.abs(box.maxX - pos.x);
           const dt = Math.abs(pos.z - box.minZ);
@@ -885,7 +1403,6 @@ export class TownWorld {
     const lenSq = dx * dx + dz * dz;
     if (lenSq < 1e-4) return true;
 
-    // Check Pagoda circle intersection
     const tPag = Math.max(0, Math.min(1, (-ax * dx - az * dz) / lenSq));
     const px = ax + dx * tPag;
     const pz = az + dz * tPag;
@@ -893,7 +1410,6 @@ export class TownWorld {
       return false;
     }
 
-    // Slab ray-segment vs building AABBs
     for (const b of this.colliders) {
       const minX = b.minX - pad;
       const maxX = b.maxX + pad;
@@ -972,7 +1488,6 @@ export class TownWorld {
       step = parent.get(step)!;
     }
 
-    // If already very close to start node, advance to step
     const distStartSq = (start.x - fromX) ** 2 + (start.z - fromZ) ** 2;
     return distStartSq < 49 ? this.roadNodes[step] : start;
   }
@@ -987,6 +1502,8 @@ export class TownWorld {
       new THREE.Vector3(0, 0, -48),
       new THREE.Vector3(-96, 0, 0),
       new THREE.Vector3(96, 0, 0),
+      new THREE.Vector3(-144, 0, -48),
+      new THREE.Vector3(144, 0, 48),
     ];
   }
 

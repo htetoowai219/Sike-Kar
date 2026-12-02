@@ -629,6 +629,27 @@ export class SikeKarMesh {
     this.bellRingTimer = 0.35;
   }
 
+  setStealthVisual(invisible: boolean): void {
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (mat.userData.__origTransparent === undefined) {
+          mat.userData.__origTransparent = mat.transparent;
+          mat.userData.__origOpacity = mat.opacity;
+        }
+        if (invisible) {
+          mat.transparent = true;
+          mat.opacity = 0.25;
+        } else {
+          mat.transparent = Boolean(mat.userData.__origTransparent);
+          mat.opacity = typeof mat.userData.__origOpacity === 'number' ? mat.userData.__origOpacity : 1;
+        }
+        mat.needsUpdate = true;
+      }
+    });
+  }
+
   updateVisuals(
     dt: number,
     forwardSpeed: number,
