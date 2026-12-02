@@ -31,6 +31,8 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: manipulation;
   background: #1a1512;
   color: var(--text-main);
   font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -41,6 +43,7 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 #app canvas {
@@ -231,6 +234,12 @@ body {
 
 .icon-btn:active {
   transform: scale(0.95);
+}
+
+.icon-btn.active {
+  background: rgba(245, 185, 66, 0.28);
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
 }
 
 .icon-btn:focus-visible,
@@ -466,13 +475,99 @@ body {
 }
 
 .modal-card {
-  width: min(560px, 100%);
+  width: min(580px, 100%);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: rgba(24, 18, 14, 0.92);
   border: 2px solid var(--gold);
   border-radius: 18px;
-  padding: 24px 28px;
+  padding: 22px 26px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(12px);
+}
+
+/* Device & Mobile Control Setup */
+.setup-box {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(245, 185, 66, 0.25);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
+.setup-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.segmented-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.seg-btn {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.seg-btn.active {
+  background: rgba(245, 185, 66, 0.22);
+  border: 2px solid var(--gold);
+  color: var(--gold-bright);
+}
+
+.scheme-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.scheme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.scheme-card.active {
+  background: rgba(245, 185, 66, 0.22);
+  border: 2px solid var(--gold);
+}
+
+.scheme-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--gold-bright);
+}
+
+.scheme-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.hidden {
+  display: none !important;
 }
 
 .badge {
@@ -611,38 +706,284 @@ body {
   margin-top: 2px;
 }
 
-/* Mobile Touch Controls (shown only on coarse pointers / narrow touch viewports) */
-.touch-controls {
+/* Mobile Top-Docked HUD Overrides (leaves lower half clear for thumbs) */
+.mobile-only-hp,
+.mobile-telemetry-pill,
+.mobile-only-btn {
   display: none;
-  position: fixed;
-  inset: auto 0 max(14px, var(--safe-bottom)) 0;
-  padding: 0 max(16px, var(--safe-right)) 0 max(16px, var(--safe-left));
+}
+
+.hud.mobile-hud .mobile-only-hp,
+.hud.mobile-hud .mobile-only-btn {
+  display: block;
+}
+
+.hud.mobile-hud .mobile-telemetry-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+  min-width: 170px;
+}
+
+.hud.mobile-hud .hud-bottom-left,
+.hud.mobile-hud .hud-bottom-center,
+.hud.mobile-hud .hud-bottom-right {
+  display: none;
+}
+
+.hud.mobile-hud .hud-main-card {
+  padding: 7px 10px;
+}
+
+.hud.mobile-hud .score-val {
+  font-size: 20px;
+}
+
+.hud.mobile-hud .star {
+  width: 17px;
+  height: 17px;
+  font-size: 10px;
+}
+
+.hud.mobile-hud .minimap-wrap {
+  width: clamp(86px, 21vw, 112px);
+  height: clamp(86px, 21vw, 112px);
+}
+
+.hud.mobile-hud .icon-btn {
+  min-width: 38px;
+  min-height: 36px;
+  padding: 6px 9px;
+}
+
+.m-tele-row {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-end;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.m-speed strong {
+  font-size: 17px;
+  color: #fff;
+}
+
+.m-lean {
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+
+.m-drift-label {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--gold);
+}
+
+.mobile-hp-track,
+.mobile-drift-track {
+  width: 100%;
+  height: 7px;
+}
+
+/* Mobile Touch Controls Layer (Virtual Joystick + Classic Buttons) */
+.touch-layer {
+  position: fixed;
+  inset: 0;
   pointer-events: none;
+  touch-action: none;
   z-index: 15;
 }
 
-.touch-controls.active {
+.touch-scheme {
+  position: fixed;
+  inset: auto 0 max(16px, var(--safe-bottom)) 0;
+  padding: 0 max(16px, var(--safe-right)) 0 max(16px, var(--safe-left));
   display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
 }
 
-.touch-cluster {
+.touch-left-slot,
+.touch-right-slot {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Scheme A: Virtual Joystick */
+.joy-zone {
+  width: 148px;
+  height: 148px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.joy-base {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(24, 18, 14, 0.55), rgba(24, 18, 14, 0.84));
+  border: 2px solid var(--border-gold);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s ease;
+}
+
+.joy-base.active {
+  border-color: var(--gold-bright);
+  box-shadow: 0 0 20px rgba(245, 185, 66, 0.35);
+}
+
+.joy-dir-arrows {
+  position: absolute;
+  inset: 0 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: rgba(255, 224, 125, 0.42);
+  pointer-events: none;
+}
+
+.joy-knob {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffe07d, #d98224);
+  border: 2px solid #fff3c4;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.joy-action-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  touch-action: none;
+}
+
+.joy-pedal-row {
   display: flex;
   gap: 10px;
-  pointer-events: auto;
+  align-items: flex-end;
 }
 
-.touch-btn {
-  width: 58px;
-  height: 58px;
-  border-radius: 50%;
+/* Shared Touch Pads */
+.t-pad {
+  border-radius: 14px;
   border: 2px solid var(--border-gold);
-  background: rgba(20, 14, 10, 0.72);
-  color: #fff;
+  background: rgba(24, 18, 14, 0.78);
+  color: var(--text-main);
   font-weight: 800;
-  font-size: 14px;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   touch-action: none;
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
+}
+
+.t-pad.pressed {
+  transform: scale(0.94);
+  background: rgba(245, 185, 66, 0.36);
+  border-color: var(--gold-bright);
+  color: #fff;
+}
+
+.t-drift-pill {
+  width: 152px;
+  height: 46px;
+  border-radius: 999px;
+  font-size: 14px;
+  border-color: rgba(255, 123, 41, 0.7);
+}
+
+.t-drift-pill.pressed,
+.t-drift-bar.pressed {
+  background: rgba(255, 106, 26, 0.5);
+  border-color: #ffe07d;
+}
+
+.t-gas-pad {
+  width: 80px;
+  height: 82px;
+  font-size: 14px;
+  border-color: rgba(52, 179, 126, 0.7);
+}
+
+.t-gas-pad.pressed,
+.t-front-pad.pressed {
+  background: rgba(52, 179, 126, 0.42);
+  border-color: #a9f5d2;
+}
+
+.t-brake-pad {
+  width: 72px;
+  height: 64px;
+  font-size: 12px;
+  border-color: rgba(255, 59, 74, 0.65);
+}
+
+.t-brake-pad.pressed,
+.t-back-pad.pressed {
+  background: rgba(255, 59, 74, 0.4);
+  border-color: #ffd3d6;
+}
+
+/* Scheme B: Classic Pedals Left + Turn Buttons Right */
+.btn-pedal-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  touch-action: none;
+}
+
+.t-front-pad {
+  width: 88px;
+  height: 76px;
+  font-size: 14px;
+  border-color: rgba(52, 179, 126, 0.7);
+}
+
+.t-back-pad {
+  width: 88px;
+  height: 62px;
+  font-size: 13px;
+  border-color: rgba(255, 59, 74, 0.65);
+}
+
+.btn-steer-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  touch-action: none;
+}
+
+.t-drift-bar {
+  width: 164px;
+  height: 48px;
+  border-radius: 999px;
+  font-size: 14px;
+  border-color: rgba(255, 123, 41, 0.7);
+}
+
+.btn-turn-row {
+  display: flex;
+  gap: 10px;
+}
+
+.t-turn-pad {
+  width: 77px;
+  height: 74px;
+  font-size: 22px;
 }
 
 @media (max-width: 720px) {
@@ -655,5 +996,94 @@ body {
   }
   .bar-track {
     width: 140px;
+  }
+  .scheme-grid {
+    grid-template-columns: 1fr;
+  }
+  .modal-card {
+    padding: 16px 18px;
+  }
+}
+
+@media (max-width: 560px) {
+  .hud.mobile-hud {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto 1fr;
+    column-gap: 8px;
+    row-gap: 6px;
+    padding: max(10px, var(--safe-top)) max(10px, var(--safe-right)) max(10px, var(--safe-bottom))
+      max(10px, var(--safe-left));
+  }
+  .hud.mobile-hud .hud-top-left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .hud.mobile-hud .hud-top-right {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .hud.mobile-hud .hud-top-center {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    max-width: 320px;
+    justify-self: center;
+  }
+  .hud.mobile-hud .mobile-telemetry-pill {
+    width: 100%;
+    min-width: 0;
+  }
+  .hud.mobile-hud .busted-banner {
+    min-width: 0;
+    width: 100%;
+  }
+  .hud.mobile-hud .hud-actions {
+    gap: 4px;
+  }
+  .hud.mobile-hud .icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .hud.mobile-hud .minimap-wrap {
+    width: 78px;
+    height: 78px;
+  }
+  .hud.mobile-hud .heat-stars {
+    gap: 3px;
+    font-size: 11px;
+  }
+  .hud.mobile-hud .star {
+    width: 15px;
+    height: 15px;
+    font-size: 9px;
+  }
+  .hud.mobile-hud .score-val {
+    font-size: 18px;
+  }
+  .hud.mobile-hud .time-val {
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 500px) {
+  .modal-card {
+    padding: 14px 18px;
+  }
+  .feature-list {
+    display: none;
+  }
+  .modal-sub {
+    margin-bottom: 10px;
+    font-size: 13px;
+  }
+  .joy-zone {
+    width: 132px;
+    height: 132px;
+  }
+  .joy-base {
+    width: 112px;
+    height: 112px;
   }
 }

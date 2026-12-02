@@ -3,10 +3,13 @@ import {
   GameOverReason,
   GameSettings,
   GameState,
+  MobileControlScheme,
+  PlatformMode,
   WORLD_HALF_SIZE,
 } from '../types';
 import { TownWorld } from '../world/TownWorld';
 import { PoliceUnit } from '../entities/PoliceManager';
+import { TouchController, TouchInputSnapshot } from './TouchController';
 
 export interface GameSummaryStats {
   score: number;
@@ -24,16 +27,9 @@ export interface UIActions {
   onPauseGame: () => void;
   onToggleMute: () => void;
   onToggleReduceShake: () => void;
-  onTouchInputChange: (partial: Partial<TouchControlsState>) => void;
+  onSetPlatformMode: (mode: PlatformMode) => void;
+  onSetMobileControlScheme: (scheme: MobileControlScheme) => void;
   onRingBell: () => void;
-}
-
-export interface TouchControlsState {
-  left: boolean;
-  right: boolean;
-  throttle: boolean;
-  brake: boolean;
-  drift: boolean;
 }
 
 type ScreenId = 'title' | 'hud' | 'pause' | 'gameover';
@@ -44,7 +40,7 @@ export class UIManager {
   private readonly titleEl: HTMLElement;
   private readonly pauseEl: HTMLElement;
   private readonly gameOverEl: HTMLElement;
-  private readonly touchEl: HTMLElement;
+  private readonly touchController: TouchController;
 
   private readonly scoreValEl: HTMLElement;
   private readonly timeValEl: HTMLElement;
@@ -58,9 +54,32 @@ export class UIManager {
   private readonly driftBarEl: HTMLElement;
   private readonly driftStatusEl: HTMLElement;
   private readonly balanceSubEl: HTMLElement;
+
+  // Mobile top-strip mirrors (keep lower thumb zones 100% clear)
+  private readonly mobileHealthBarEl: HTMLElement;
+  private readonly mobileHealthPctEl: HTMLElement;
+  private readonly mobileSpeedEl: HTMLElement;
+  private readonly mobileLeanEl: HTMLElement;
+  private readonly mobileDriftBarEl: HTMLElement;
+  private readonly mobileDriftStatusEl: HTMLElement;
+  private readonly mobileControlsBoxEl: HTMLElement;
+  private readonly pcControlsGridEl: HTMLElement;
+
   private readonly muteHudBtn: HTMLButtonElement;
   private readonly mutePauseBtn: HTMLButtonElement;
   private readonly shakePauseBtn: HTMLButtonElement;
+  private readonly platformPauseBtn: HTMLButtonElement;
+  private readonly schemePauseBtn: HTMLButtonElement;
+  private readonly bellHudBtn: HTMLButtonElement;
+  private readonly lookHudBtn: HTMLButtonElement;
+  private readonly fullscreenHudBtn: HTMLButtonElement;
+  private readonly fullscreenTitleBtn: HTMLButtonElement;
+  private readonly fullscreenPauseBtn: HTMLButtonElement;
+
+  private readonly optPlatformPc: HTMLButtonElement;
+  private readonly optPlatformMobile: HTMLButtonElement;
+  private readonly optSchemeJoystick: HTMLButtonElement;
+  private readonly optSchemeButtons: HTMLButtonElement;
 
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D;
@@ -69,6 +88,7 @@ export class UIManager {
 
   private readonly screenStack: ScreenId[] = ['title'];
   private score = 0;
+  private platformMode: PlatformMode = 'pc';
 
   constructor(
     container: HTMLElement,
@@ -82,7 +102,7 @@ export class UIManager {
     this.titleEl = this.q('#screen-title');
     this.pauseEl = this.q('#screen-pause');
     this.gameOverEl = this.q('#screen-gameover');
-    this.touchEl = this.q('#touch-controls');
+    this.touchController = new TouchController(this.root);
 
     this.scoreValEl = this.q('#hud-score');
     this.timeValEl = this.q('#hud-time');
@@ -96,9 +116,31 @@ export class UIManager {
     this.driftBarEl = this.q('#hud-drift-bar');
     this.driftStatusEl = this.q('#hud-drift-status');
     this.balanceSubEl = this.q('#hud-balance-sub');
+
+    this.mobileHealthBarEl = this.q('#m-health-bar');
+    this.mobileHealthPctEl = this.q('#m-health-pct');
+    this.mobileSpeedEl = this.q('#m-speed');
+    this.mobileLeanEl = this.q('#m-lean');
+    this.mobileDriftBarEl = this.q('#m-drift-bar');
+    this.mobileDriftStatusEl = this.q('#m-drift-status');
+    this.mobileControlsBoxEl = this.q('#title-mobile-schemes');
+    this.pcControlsGridEl = this.q('#title-pc-controls');
+
     this.muteHudBtn = this.q('#btn-mute-hud') as HTMLButtonElement;
     this.mutePauseBtn = this.q('#btn-mute-pause') as HTMLButtonElement;
     this.shakePauseBtn = this.q('#btn-shake-pause') as HTMLButtonElement;
+    this.platformPauseBtn = this.q('#btn-platform-pause') as HTMLButtonElement;
+    this.schemePauseBtn = this.q('#btn-scheme-pause') as HTMLButtonElement;
+    this.bellHudBtn = this.q('#btn-bell-hud') as HTMLButtonElement;
+    this.lookHudBtn = this.q('#btn-look-hud') as HTMLButtonElement;
+    this.fullscreenHudBtn = this.q('#btn-fullscreen-hud') as HTMLButtonElement;
+    this.fullscreenTitleBtn = this.q('#btn-fullscreen-title') as HTMLButtonElement;
+    this.fullscreenPauseBtn = this.q('#btn-fullscreen-pause') as HTMLButtonElement;
+
+    this.optPlatformPc = this.q('#opt-platform-pc') as HTMLButtonElement;
+    this.optPlatformMobile = this.q('#opt-platform-mobile') as HTMLButtonElement;
+    this.optSchemeJoystick = this.q('#opt-scheme-joystick') as HTMLButtonElement;
+    this.optSchemeButtons = this.q('#opt-scheme-buttons') as HTMLButtonElement;
 
     this.minimapCanvas = this.q('#minimap-canvas') as HTMLCanvasElement;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -108,11 +150,6 @@ export class UIManager {
     this.bindEvents();
     this.subscribeBus();
     this.applyScreenStack();
-
-    // Activate touch controls only on coarse-pointer / touch devices
-    if (window.matchMedia('(pointer: coarse)').matches) {
-      this.touchEl.classList.add('active');
-    }
   }
 
   private q(selector: string): HTMLElement {
@@ -125,7 +162,7 @@ export class UIManager {
     return `
       <div class="hud hidden" aria-live="polite">
         <div class="hud-top-left">
-          <div class="panel">
+          <div class="panel hud-main-card">
             <div class="heat-stars" id="hud-heat-stars">
               <span>HEAT</span>
               <span class="star active">★</span>
@@ -138,10 +175,29 @@ export class UIManager {
               <div class="score-val" id="hud-score">0</div>
               <div class="time-val" id="hud-time">0:00</div>
             </div>
+            <div class="mobile-only-hp">
+              <div class="meter-label" style="margin-top: 6px; margin-bottom: 2px;">
+                <span>HP</span>
+                <span id="m-health-pct">100%</span>
+              </div>
+              <div class="bar-track mobile-hp-track">
+                <div class="bar-fill health" id="m-health-bar"></div>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="hud-top-center">
+          <div class="panel mobile-telemetry-pill">
+            <div class="m-tele-row">
+              <span class="m-speed"><strong id="m-speed">0</strong> KM/H</span>
+              <span class="m-lean" id="m-lean">Lean 3° R</span>
+              <span class="m-drift-label" id="m-drift-status">READY</span>
+            </div>
+            <div class="bar-track mobile-drift-track">
+              <div class="bar-fill drift" id="m-drift-bar"></div>
+            </div>
+          </div>
           <div class="busted-banner hidden" id="hud-busted-banner">
             <div class="busted-label">POLICE CLOSING IN — KEEP MOVING!</div>
             <div class="bar-track"><div class="bar-fill busted" id="hud-busted-bar"></div></div>
@@ -151,8 +207,11 @@ export class UIManager {
 
         <div class="hud-top-right">
           <div class="hud-actions">
-            <button class="icon-btn" id="btn-mute-hud" title="Mute (M)">🔊 Sound</button>
-            <button class="icon-btn" id="btn-pause-hud" title="Pause (Esc)">⏸ Pause</button>
+            <button type="button" class="icon-btn mobile-only-btn" id="btn-bell-hud" title="Bell (B)">🔔</button>
+            <button type="button" class="icon-btn mobile-only-btn" id="btn-look-hud" title="Look Back (C)">👁️</button>
+            <button type="button" class="icon-btn mobile-only-btn" id="btn-fullscreen-hud" title="Toggle Fullscreen">⛶</button>
+            <button type="button" class="icon-btn" id="btn-mute-hud" title="Mute (M)">🔊 Sound</button>
+            <button type="button" class="icon-btn" id="btn-pause-hud" title="Pause (Esc)">⏸ Pause</button>
           </div>
           <div class="minimap-wrap">
             <canvas id="minimap-canvas" width="160" height="160"></canvas>
@@ -209,28 +268,51 @@ export class UIManager {
           <span class="badge">Yangon Street Chase · 3D Arcade</span>
           <h1 class="modal-title">SIKE-KAR DRIFT</h1>
           <p class="modal-sub">
-            Commandeer Myanmar's iconic three-wheeled bicycle sidecar! Outrun patrol cruisers around the
-            Golden Pagoda, thread narrow lantern alleys, and master its lopsided passenger-side physics.
+            Outrun patrol cruisers around the Golden Pagoda, thread narrow lantern alleys, and master
+            Myanmar's side-heavy three-wheeled Sike-Kar!
           </p>
           <div class="feature-list">
             <div class="feature-item">
               <strong>⚖️ Heavy Passenger Side</strong>
-              The right-side passenger seat pulls your steering &amp; tilts the frame rightward. Feather left to hold straight, or lean into sharp right turns!
+              The right-side passenger seat pulls your steering &amp; tilts the frame rightward. Feather left to hold straight!
             </div>
             <div class="feature-item">
               <strong>🔥 Drift &amp; Mini-Boost</strong>
-              Hold <span class="kbd">Space</span> or <span class="kbd">Shift</span> while turning to kick the rear wheel out, charge sparks, and release for a speed burst.
+              Hold Drift while turning to kick the rear wheel out, charge sparks, and release for a speed burst.
             </div>
             <div class="feature-item">
               <strong>🏮 Sike-Kar Shortcuts</strong>
-              Slip through narrow 5m lantern alleys where wider police cars can't easily follow—or bait them into corners to score <em>Cop Jukes</em>!
+              Slip through narrow 5m lantern alleys where wider police cars struggle—or bait them into corners!
             </div>
             <div class="feature-item">
               <strong>🍵 Laphet Yay Pickups</strong>
               Grab glowing green tea stops to repair sturdiness (+25% HP) and trigger an instant getaway surge.
             </div>
           </div>
-          <div class="controls-grid">
+
+          <div class="setup-box">
+            <div class="setup-label">Playing On</div>
+            <div class="segmented-row" role="group" aria-label="Platform Mode">
+              <button type="button" class="seg-btn" id="opt-platform-pc">🖥️ PC (Keyboard)</button>
+              <button type="button" class="seg-btn" id="opt-platform-mobile">📱 Mobile (Touch)</button>
+            </div>
+
+            <div class="mobile-schemes-wrap hidden" id="title-mobile-schemes">
+              <div class="setup-label" style="margin-top: 10px;">Mobile Control Style (Changeable in Settings)</div>
+              <div class="scheme-grid" role="group" aria-label="Mobile Control Style">
+                <button type="button" class="scheme-card" id="opt-scheme-joystick">
+                  <span class="scheme-title">🕹️ Virtual Joystick</span>
+                  <span class="scheme-desc">Left: Analog Joystick · Right: Gas, Brake &amp; Drift</span>
+                </button>
+                <button type="button" class="scheme-card" id="opt-scheme-buttons">
+                  <span class="scheme-title">🎛️ Classic Buttons</span>
+                  <span class="scheme-desc">Left: Front ▲ / Back ▼ · Right: Turn ◀ ▶ &amp; Drift</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="controls-grid" id="title-pc-controls">
             <span><span class="kbd">W / ↑</span> Pedal</span>
             <span><span class="kbd">A D / ← →</span> Steer</span>
             <span><span class="kbd">S / ↓</span> Brake / Reverse</span>
@@ -239,7 +321,8 @@ export class UIManager {
             <span><span class="kbd">C</span> Look Back</span>
           </div>
           <div class="btn-row">
-            <button class="btn btn-primary" id="btn-start">Start Driving</button>
+            <button type="button" class="btn btn-primary" id="btn-start">Start Driving</button>
+            <button type="button" class="btn btn-secondary hidden" id="btn-fullscreen-title">⛶ Fullscreen</button>
           </div>
         </div>
       </div>
@@ -247,16 +330,23 @@ export class UIManager {
       <!-- Pause Overlay -->
       <div class="overlay hidden" id="screen-pause" role="dialog" aria-modal="true">
         <div class="modal-card">
-          <span class="badge">Game Paused</span>
+          <span class="badge">Game Paused &amp; Settings</span>
           <h2 class="modal-title" style="font-size: 30px;">Take a Tea Break</h2>
-          <p class="modal-sub">Adjust audio or screen shake, or jump straight back into the chase.</p>
+          <p class="modal-sub">Switch control schemes, device mode, audio, or screen shake anytime.</p>
           <div class="btn-row">
-            <button class="btn btn-primary" id="btn-resume">Resume Chase</button>
-            <button class="btn btn-secondary" id="btn-restart-pause">Restart</button>
+            <button type="button" class="btn btn-primary" id="btn-resume">Resume Chase</button>
+            <button type="button" class="btn btn-secondary" id="btn-restart-pause">Restart</button>
           </div>
           <div class="btn-row">
-            <button class="btn btn-secondary" id="btn-mute-pause">Sound: ON</button>
-            <button class="btn btn-secondary" id="btn-shake-pause">Screen Shake: ON</button>
+            <button type="button" class="btn btn-secondary" id="btn-platform-pause">Mode: PC Keyboard</button>
+            <button type="button" class="btn btn-secondary" id="btn-scheme-pause">Mobile: Virtual Joystick</button>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary" id="btn-mute-pause">Sound: ON</button>
+            <button type="button" class="btn btn-secondary" id="btn-shake-pause">Screen Shake: ON</button>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary hidden" id="btn-fullscreen-pause">Fullscreen: OFF</button>
           </div>
         </div>
       </div>
@@ -274,24 +364,12 @@ export class UIManager {
             <div class="stat-box"><div class="label">Best Drift / Peak Heat</div><div class="val" id="go-best">0 / ★1</div></div>
           </div>
           <div class="btn-row">
-            <button class="btn btn-primary" id="btn-retry">Drive Again</button>
+            <button type="button" class="btn btn-primary" id="btn-retry">Drive Again</button>
           </div>
         </div>
       </div>
 
-      <!-- Optional Touch Controls -->
-      <div class="touch-controls" id="touch-controls">
-        <div class="touch-cluster">
-          <button class="touch-btn" id="t-left">◀</button>
-          <button class="touch-btn" id="t-right">▶</button>
-        </div>
-        <div class="touch-cluster">
-          <button class="touch-btn" id="t-bell">🔔</button>
-          <button class="touch-btn" id="t-brake">BRK</button>
-          <button class="touch-btn" id="t-drift">DRF</button>
-          <button class="touch-btn" id="t-gas">GAS</button>
-        </div>
-      </div>
+      ${TouchController.template()}
     `;
   }
 
@@ -305,12 +383,68 @@ export class UIManager {
     this.mutePauseBtn.addEventListener('click', () => this.actions.onToggleMute());
     this.shakePauseBtn.addEventListener('click', () => this.actions.onToggleReduceShake());
 
-    // Keyboard navigation on overlays (Enter / Space / Up-Down focus)
+    // Title screen platform & mobile scheme choosers
+    this.optPlatformPc.addEventListener('click', () => this.actions.onSetPlatformMode('pc'));
+    this.optPlatformMobile.addEventListener('click', () => this.actions.onSetPlatformMode('mobile'));
+    this.optSchemeJoystick.addEventListener('click', () =>
+      this.actions.onSetMobileControlScheme('joystick'),
+    );
+    this.optSchemeButtons.addEventListener('click', () =>
+      this.actions.onSetMobileControlScheme('buttons'),
+    );
+
+    // Pause settings toggles
+    this.platformPauseBtn.addEventListener('click', () => {
+      const next: PlatformMode = this.platformMode === 'mobile' ? 'pc' : 'mobile';
+      this.actions.onSetPlatformMode(next);
+    });
+    this.schemePauseBtn.addEventListener('click', () => {
+      const currentlyJoystick = this.optSchemeJoystick.classList.contains('active');
+      const next: MobileControlScheme = currentlyJoystick ? 'buttons' : 'joystick';
+      if (this.platformMode !== 'mobile') {
+        this.actions.onSetPlatformMode('mobile');
+      }
+      this.actions.onSetMobileControlScheme(next);
+    });
+
+    // Mobile HUD utility buttons (Bell + Hold Look Back + Fullscreen)
+    this.bellHudBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.actions.onRingBell();
+    });
+    this.lookHudBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.touchController.setLookBackHeld(true);
+    });
+    const releaseLook = () => this.touchController.setLookBackHeld(false);
+    this.lookHudBtn.addEventListener('pointerup', releaseLook);
+    this.lookHudBtn.addEventListener('pointercancel', releaseLook);
+    this.lookHudBtn.addEventListener('pointerleave', releaseLook);
+
+    this.fullscreenHudBtn.addEventListener('click', () => {
+      void this.toggleFullscreen();
+    });
+    this.fullscreenTitleBtn.addEventListener('click', () => {
+      void this.toggleFullscreen();
+    });
+    this.fullscreenPauseBtn.addEventListener('click', () => {
+      void this.toggleFullscreen();
+    });
+    document.addEventListener('fullscreenchange', () => this.syncFullscreenButtons());
+    document.addEventListener('webkitfullscreenchange', () => this.syncFullscreenButtons());
+    this.syncFullscreenButtons();
+
+    // Keyboard navigation on overlays (Enter / Space / Arrow focus)
     window.addEventListener('keydown', (e) => {
       const top = this.screenStack[this.screenStack.length - 1];
       if (top === 'hud') return;
 
       if (top === 'title' && (e.key === 'Enter' || e.key === ' ')) {
+        // Allow Space/Enter to activate focused chooser button or start game
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active.tagName === 'BUTTON' && active.id !== 'btn-start') {
+          return;
+        }
         e.preventDefault();
         this.actions.onStartGame();
         return;
@@ -320,7 +454,10 @@ export class UIManager {
         this.actions.onRestartGame();
         return;
       }
-      if (top === 'pause' && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (
+        top === 'pause' &&
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
         const buttons = Array.from(this.pauseEl.querySelectorAll<HTMLButtonElement>('button'));
         const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
         const dir = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
@@ -328,28 +465,6 @@ export class UIManager {
         next?.focus();
         e.preventDefault();
       }
-    });
-
-    // Touch bindings
-    const bindHold = (id: string, key: keyof TouchControlsState): void => {
-      const btn = this.q(id);
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        this.actions.onTouchInputChange({ [key]: true });
-      });
-      const release = () => this.actions.onTouchInputChange({ [key]: false });
-      btn.addEventListener('pointerup', release);
-      btn.addEventListener('pointercancel', release);
-      btn.addEventListener('pointerleave', release);
-    };
-    bindHold('#t-left', 'left');
-    bindHold('#t-right', 'right');
-    bindHold('#t-gas', 'throttle');
-    bindHold('#t-brake', 'brake');
-    bindHold('#t-drift', 'drift');
-    this.q('#t-bell').addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.actions.onRingBell();
     });
   }
 
@@ -374,6 +489,8 @@ export class UIManager {
       const pct = Math.max(0, Math.round((health / maxHealth) * 100));
       this.healthBarEl.style.width = `${pct}%`;
       this.healthPctEl.textContent = `${pct}%`;
+      this.mobileHealthBarEl.style.width = `${pct}%`;
+      this.mobileHealthPctEl.textContent = `${pct}%`;
     });
 
     this.bus.on('bustedChanged', ({ progress }) => {
@@ -383,16 +500,25 @@ export class UIManager {
     });
 
     this.bus.on('driftChanged', ({ isDrifting, charge, tier, boostActive }) => {
-      this.driftBarEl.style.width = `${boostActive ? 100 : Math.min(100, charge)}%`;
-      this.driftBarEl.classList.toggle('super', tier === 2 || boostActive);
-      if (boostActive) {
-        this.driftStatusEl.textContent = 'BOOSTING!';
-      } else if (isDrifting) {
-        this.driftStatusEl.textContent =
-          tier === 2 ? 'SUPER READY!' : tier === 1 ? 'MINI READY!' : 'DRIFTING...';
-      } else {
-        this.driftStatusEl.textContent = 'READY';
-      }
+      const widthPct = `${boostActive ? 100 : Math.min(100, charge)}%`;
+      const superActive = tier === 2 || boostActive;
+      const statusText = boostActive
+        ? 'BOOSTING!'
+        : isDrifting
+          ? tier === 2
+            ? 'SUPER READY!'
+            : tier === 1
+              ? 'MINI READY!'
+              : 'DRIFTING...'
+          : 'READY';
+
+      this.driftBarEl.style.width = widthPct;
+      this.driftBarEl.classList.toggle('super', superActive);
+      this.driftStatusEl.textContent = statusText;
+
+      this.mobileDriftBarEl.style.width = widthPct;
+      this.mobileDriftBarEl.classList.toggle('super', superActive);
+      this.mobileDriftStatusEl.textContent = statusText;
     });
 
     this.bus.on('popup', ({ text, tone }) => {
@@ -409,10 +535,88 @@ export class UIManager {
     });
 
     this.bus.on('settingsChanged', (s: GameSettings) => {
-      this.muteHudBtn.textContent = s.muted ? '🔇 Muted' : '🔊 Sound';
+      this.platformMode = s.platformMode;
+      const isMobile = s.platformMode === 'mobile';
+
+      this.hudEl.classList.toggle('mobile-hud', isMobile);
+      this.touchController.setScheme(s.mobileControlScheme);
+      this.syncTouchVisibility();
+
+      // Title screen chooser state
+      this.optPlatformPc.classList.toggle('active', !isMobile);
+      this.optPlatformMobile.classList.toggle('active', isMobile);
+      this.mobileControlsBoxEl.classList.toggle('hidden', !isMobile);
+      this.pcControlsGridEl.classList.toggle('hidden', isMobile);
+
+      this.optSchemeJoystick.classList.toggle('active', s.mobileControlScheme === 'joystick');
+      this.optSchemeButtons.classList.toggle('active', s.mobileControlScheme === 'buttons');
+
+      // Pause & HUD labels
+      this.muteHudBtn.textContent = isMobile ? (s.muted ? '🔇' : '🔊') : s.muted ? '🔇 Muted' : '🔊 Sound';
+      this.q('#btn-pause-hud').textContent = isMobile ? '⏸' : '⏸ Pause';
       this.mutePauseBtn.textContent = s.muted ? 'Sound: OFF' : 'Sound: ON';
       this.shakePauseBtn.textContent = s.reduceShake ? 'Screen Shake: OFF' : 'Screen Shake: ON';
+      this.platformPauseBtn.textContent = isMobile ? 'Mode: Mobile Touch' : 'Mode: PC Keyboard';
+      this.schemePauseBtn.textContent =
+        s.mobileControlScheme === 'joystick'
+          ? 'Mobile: Virtual Joystick'
+          : 'Mobile: Classic Buttons';
+      this.fullscreenTitleBtn.classList.toggle('hidden', !isMobile);
+      this.fullscreenPauseBtn.classList.toggle('hidden', !isMobile);
+      this.syncFullscreenButtons();
     });
+  }
+
+  private isFullscreenActive(): boolean {
+    const doc = document as unknown as {
+      fullscreenElement?: Element | null;
+      webkitFullscreenElement?: Element | null;
+    };
+    return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+  }
+
+  private async toggleFullscreen(): Promise<void> {
+    const doc = document as unknown as {
+      exitFullscreen?: () => Promise<void>;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as unknown as {
+      requestFullscreen?: (opts?: FullscreenOptions) => Promise<void>;
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    try {
+      if (this.isFullscreenActive()) {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        } else {
+          this.bus.emit('popup', { text: 'Fullscreen exit unsupported by browser', tone: 'gold' });
+        }
+      } else if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+      } else {
+        this.bus.emit('popup', { text: 'Fullscreen not supported by this browser', tone: 'gold' });
+      }
+    } catch {
+      this.bus.emit('popup', { text: 'Fullscreen not supported by this browser', tone: 'gold' });
+    }
+    this.syncFullscreenButtons();
+  }
+
+  private syncFullscreenButtons(): void {
+    const active = this.isFullscreenActive();
+    this.fullscreenHudBtn.textContent = active ? '🗗' : '⛶';
+    this.fullscreenHudBtn.classList.toggle('active', active);
+    this.fullscreenTitleBtn.textContent = active ? '🗗 Exit Fullscreen' : '⛶ Fullscreen';
+    this.fullscreenPauseBtn.textContent = active ? 'Fullscreen: ON' : 'Fullscreen: OFF';
+  }
+
+  getTouchInput(): TouchInputSnapshot {
+    return this.touchController.getSnapshot();
   }
 
   setGameState(state: GameState, summary?: GameSummaryStats): void {
@@ -428,6 +632,12 @@ export class UIManager {
       if (summary) this.populateGameOver(summary);
     }
     this.applyScreenStack();
+    this.syncTouchVisibility();
+  }
+
+  private syncTouchVisibility(): void {
+    const top = this.screenStack[this.screenStack.length - 1];
+    this.touchController.setVisible(top === 'hud' && this.platformMode === 'mobile');
   }
 
   private populateGameOver(summary: GameSummaryStats): void {
@@ -481,7 +691,9 @@ export class UIManager {
     world: TownWorld,
     cops: PoliceUnit[],
   ): void {
-    this.speedNumEl.textContent = String(Math.round(Math.abs(speedMs) * 3.6));
+    const kmh = String(Math.round(Math.abs(speedMs) * 3.6));
+    this.speedNumEl.textContent = kmh;
+    this.mobileSpeedEl.textContent = kmh;
     this.timeValEl.textContent = this.formatTime(survivalTime);
 
     this.drawBalanceIndicator(rollAngle);
@@ -489,6 +701,14 @@ export class UIManager {
   }
 
   private drawBalanceIndicator(rollAngle: number): void {
+    const deg = Math.round((rollAngle * 180) / Math.PI);
+    this.balanceSubEl.textContent =
+      deg > 1 ? `Right Lean ${deg}° (Sidecar)` : deg < -1 ? `Left Lean ${Math.abs(deg)}°` : 'Balanced';
+    this.mobileLeanEl.textContent =
+      deg > 1 ? `Lean ${deg}° R` : deg < -1 ? `Lean ${Math.abs(deg)}° L` : 'Balanced';
+
+    if (this.platformMode === 'mobile') return;
+
     const ctx = this.balanceCtx;
     const w = this.balanceCanvas.width;
     const h = this.balanceCanvas.height;
@@ -498,21 +718,18 @@ export class UIManager {
     const cy = h * 0.8;
     const r = 26;
 
-    // Curved gauge arc
     ctx.strokeStyle = 'rgba(255,255,255,0.22)';
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.arc(cx, cy, r, Math.PI * 1.15, Math.PI * 1.85);
     ctx.stroke();
 
-    // Right-side heavy passenger zone tint
     ctx.strokeStyle = 'rgba(245, 185, 66, 0.75)';
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.arc(cx, cy, r, Math.PI * 1.5, Math.PI * 1.85);
     ctx.stroke();
 
-    // Center tick
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -520,7 +737,6 @@ export class UIManager {
     ctx.lineTo(cx, cy - r + 4);
     ctx.stroke();
 
-    // Needle tilted by chassis rollAngle (+ = leaning right toward sidecar)
     const needleAngle = -Math.PI / 2 + rollAngle * 3.2;
     ctx.strokeStyle = '#ffe07d';
     ctx.lineWidth = 3;
@@ -533,10 +749,6 @@ export class UIManager {
     ctx.beginPath();
     ctx.arc(cx, cy, 4, 0, Math.PI * 2);
     ctx.fill();
-
-    const deg = Math.round((rollAngle * 180) / Math.PI);
-    this.balanceSubEl.textContent =
-      deg > 1 ? `Right Lean ${deg}° (Sidecar)` : deg < -1 ? `Left Lean ${Math.abs(deg)}°` : 'Balanced';
   }
 
   private drawMinimap(
@@ -555,7 +767,6 @@ export class UIManager {
     ctx.fillStyle = '#181410';
     ctx.fillRect(0, 0, size, size);
 
-    // Main avenues
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
     ctx.lineWidth = 4;
     const coords = [-96, -48, 0, 48, 96];
@@ -571,7 +782,6 @@ export class UIManager {
       ctx.stroke();
     }
 
-    // Narrow Sike-Kar shortcut alleys in gold!
     ctx.strokeStyle = 'rgba(245, 185, 66, 0.8)';
     ctx.lineWidth = 2;
     for (const a of world.alleyLines) {
@@ -581,13 +791,11 @@ export class UIManager {
       ctx.stroke();
     }
 
-    // Central Golden Pagoda ring
     ctx.fillStyle = '#f5b942';
     ctx.beginPath();
     ctx.arc(half, half, 14 * scale, 0, Math.PI * 2);
     ctx.fill();
 
-    // Active Laphet Yay tea pickups (green)
     ctx.fillStyle = '#34d399';
     for (const pk of world.pickups) {
       if (!pk.active) continue;
@@ -596,7 +804,6 @@ export class UIManager {
       ctx.fill();
     }
 
-    // Police cruisers (flashing red/blue)
     const flash = Math.floor(performance.now() / 220) % 2 === 0;
     for (const cop of cops) {
       ctx.fillStyle = cop.stunTimer > 0 ? '#9ca3af' : flash ? '#ff3b4a' : '#3888ff';
@@ -605,12 +812,10 @@ export class UIManager {
       ctx.fill();
     }
 
-    // Player Sike-Kar directional arrow
     const mx = half + px * scale;
     const mz = half + pz * scale;
     ctx.save();
     ctx.translate(mx, mz);
-    // In 2D minimap (+X right, +Z down), forward (-sin(yaw), -cos(yaw)) points at angle -yaw
     ctx.rotate(-pyaw);
     ctx.fillStyle = '#ffe07d';
     ctx.beginPath();

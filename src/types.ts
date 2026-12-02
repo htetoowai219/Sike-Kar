@@ -4,9 +4,14 @@ export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type GameOverReason = 'busted' | 'wrecked';
 
+export type PlatformMode = 'pc' | 'mobile';
+export type MobileControlScheme = 'joystick' | 'buttons';
+
 export interface GameSettings {
   muted: boolean;
   reduceShake: boolean;
+  platformMode: PlatformMode;
+  mobileControlScheme: MobileControlScheme;
 }
 
 export interface AABB {

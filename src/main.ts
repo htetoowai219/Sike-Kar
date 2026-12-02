@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import './style.css';
-import { EventBus, GameOverReason, GameSettings, GameState, InputState } from './types';
+import {
+  EventBus,
+  GameOverReason,
+  GameSettings,
+  GameState,
+  InputState,
+  MobileControlScheme,
+  PlatformMode,
+} from './types';
 import { SoundEngine } from './audio/SoundEngine';
 import { SikeKarMesh } from './entities/SikeKarMesh';
 import { TownWorld } from './world/TownWorld';
@@ -8,7 +16,46 @@ import { SikeKarController } from './physics/SikeKarController';
 import { EffectsManager } from './fx/EffectsManager';
 import { ChaseCamera } from './camera/ChaseCamera';
 import { PoliceManager } from './entities/PoliceManager';
-import { TouchControlsState, UIManager } from './ui/UIManager';
+import { UIManager } from './ui/UIManager';
+
+const SETTINGS_STORAGE_KEY = 'sike_kar_settings_v1';
+
+function detectDefaultPlatform(): PlatformMode {
+  if (window.matchMedia?.('(pointer: coarse)').matches) return 'mobile';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return 'mobile';
+  if ((navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth, window.innerHeight) <= 900) {
+    return 'mobile';
+  }
+  return 'pc';
+}
+
+function loadSavedSettings(): GameSettings {
+  const defaults: GameSettings = {
+    muted: false,
+    reduceShake: false,
+    platformMode: detectDefaultPlatform(),
+    mobileControlScheme: 'joystick',
+  };
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    return {
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : defaults.muted,
+      reduceShake: typeof parsed.reduceShake === 'boolean' ? parsed.reduceShake : defaults.reduceShake,
+      platformMode:
+        parsed.platformMode === 'pc' || parsed.platformMode === 'mobile'
+          ? parsed.platformMode
+          : defaults.platformMode,
+      mobileControlScheme:
+        parsed.mobileControlScheme === 'joystick' || parsed.mobileControlScheme === 'buttons'
+          ? parsed.mobileControlScheme
+          : defaults.mobileControlScheme,
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 declare global {
   interface Window {
@@ -30,7 +77,7 @@ class SikeKarGame {
   private readonly ui: UIManager;
 
   private state: GameState = 'title';
-  private settings: GameSettings = { muted: false, reduceShake: false };
+  private settings: GameSettings = loadSavedSettings();
 
   private score = 0;
   private survivalTime = 0;
@@ -38,13 +85,6 @@ class SikeKarGame {
   private peakHeat = 1;
 
   private readonly keys = new Set<string>();
-  private readonly touchState: TouchControlsState = {
-    left: false,
-    right: false,
-    throttle: false,
-    brake: false,
-    drift: false,
-  };
   private bellQueued = false;
   private prevGamepadPause = false;
   private prevGamepadBell = false;
@@ -57,9 +97,10 @@ class SikeKarGame {
     const appEl = document.getElementById('app')!;
     const uiRootEl = document.getElementById('ui-root')!;
 
-    // Renderer
+    // Renderer (cap DPR slightly tighter on mobile for steady 60 FPS)
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const maxDpr = this.settings.platformMode === 'mobile' ? 1.75 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxDpr));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -91,11 +132,15 @@ class SikeKarGame {
       onPauseGame: () => this.pauseGame(),
       onToggleMute: () => this.toggleMute(),
       onToggleReduceShake: () => this.toggleReduceShake(),
-      onTouchInputChange: (partial) => Object.assign(this.touchState, partial),
+      onSetPlatformMode: (mode) => this.setPlatformMode(mode),
+      onSetMobileControlScheme: (scheme) => this.setMobileControlScheme(scheme),
       onRingBell: () => {
         this.bellQueued = true;
       },
     });
+
+    this.sound.setMuted(this.settings.muted);
+    this.chaseCam.setReduceShake(this.settings.reduceShake);
 
     this.bus.on('scoreChanged', ({ delta }) => {
       if (delta > 0 && this.state === 'playing') {
@@ -121,6 +166,8 @@ class SikeKarGame {
       copsJuked: this.police.copsJuked,
       activeCops: this.police.units.length,
       bustedProgress: Number(this.police.bustedProgress.toFixed(1)),
+      settings: { ...this.settings },
+      touchInput: this.ui.getTouchInput(),
       player: {
         x: Number(this.player.position.x.toFixed(3)),
         z: Number(this.player.position.z.toFixed(3)),
@@ -241,30 +288,63 @@ class SikeKarGame {
     });
   }
 
+  private saveAndEmitSettings(): void {
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+    this.bus.emit('settingsChanged', this.settings);
+  }
+
   private toggleMute(): void {
     this.settings.muted = !this.settings.muted;
     this.sound.setMuted(this.settings.muted);
-    this.bus.emit('settingsChanged', this.settings);
+    this.saveAndEmitSettings();
   }
 
   private toggleReduceShake(): void {
     this.settings.reduceShake = !this.settings.reduceShake;
     this.chaseCam.setReduceShake(this.settings.reduceShake);
-    this.bus.emit('settingsChanged', this.settings);
+    this.saveAndEmitSettings();
+  }
+
+  private setPlatformMode(mode: PlatformMode): void {
+    this.settings.platformMode = mode;
+    const maxDpr = mode === 'mobile' ? 1.75 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, maxDpr));
+    this.saveAndEmitSettings();
+  }
+
+  private setMobileControlScheme(scheme: MobileControlScheme): void {
+    this.settings.mobileControlScheme = scheme;
+    this.saveAndEmitSettings();
   }
 
   private sampleInput(): InputState {
-    let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchState.throttle ? 1 : 0;
-    let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchState.brake ? 1 : 0;
+    const touch = this.ui.getTouchInput();
+
+    let throttle = Math.max(
+      this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0,
+      touch.throttle,
+    );
+    let brake = Math.max(
+      this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0,
+      touch.brake,
+    );
     let steer = 0;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchState.left) steer += 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchState.right) steer -= 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer += 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer -= 1;
+    if (Math.abs(touch.steer) > 0.01) {
+      steer = touch.steer;
+    }
+
     let drift =
       this.keys.has('Space') ||
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
-      this.touchState.drift;
-    const lookBack = this.keys.has('KeyC');
+      touch.drift;
+    const lookBack = this.keys.has('KeyC') || touch.lookBack;
     let bellPressed = this.bellQueued;
     this.bellQueued = false;
 
