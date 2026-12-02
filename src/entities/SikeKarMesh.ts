@@ -40,7 +40,7 @@ function createLicensePlateTexture(): THREE.CanvasTexture {
   ctx.font = 'bold 26px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('YGN-47', 64, 34);
+  ctx.fillText('SK-047', 64, 34);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -117,6 +117,7 @@ export class SikeKarMesh {
   private driverUpperBody = new THREE.Group();
   private driverLeftLeg = new THREE.Group();
   private driverRightLeg = new THREE.Group();
+  private passengerRoot = new THREE.Group();
   private passengerUpperBody = new THREE.Group();
   private bellDome!: THREE.Mesh;
 
@@ -566,24 +567,24 @@ export class SikeKarMesh {
       ),
     );
 
-    // 6. Animated Passenger seated in the right-side Sidecar
-    const passengerRoot = new THREE.Group();
-    passengerRoot.position.set(seatCenterX, 0.68, 0.14);
-    this.tiltPivot.add(passengerRoot);
+    // 6. Animated Passenger seated in the right-side Sidecar (visible only when carrying a fare)
+    this.passengerRoot.position.set(seatCenterX, 0.68, 0.14);
+    this.passengerRoot.visible = false;
+    this.tiltPivot.add(this.passengerRoot);
 
     const pLap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.34), passengerLongyiMat);
     pLap.position.set(0, 0.06, -0.14);
     pLap.castShadow = true;
-    passengerRoot.add(pLap);
+    this.passengerRoot.add(pLap);
 
     // Passenger lower legs resting toward footrest
     const pCalves = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.36, 0.12), passengerLongyiMat);
     pCalves.position.set(0, -0.18, -0.44);
     pCalves.rotation.x = 0.65;
-    passengerRoot.add(pCalves);
+    this.passengerRoot.add(pCalves);
 
     this.passengerUpperBody.position.set(0, 0.12, 0.04);
-    passengerRoot.add(this.passengerUpperBody);
+    this.passengerRoot.add(this.passengerUpperBody);
 
     const pTorso = new THREE.Mesh(
       new THREE.CylinderGeometry(0.15, 0.13, 0.42, 10),
@@ -627,6 +628,10 @@ export class SikeKarMesh {
 
   triggerBellAnimation(): void {
     this.bellRingTimer = 0.35;
+  }
+
+  setHasPassenger(hasPassenger: boolean): void {
+    this.passengerRoot.visible = hasPassenger;
   }
 
   setStealthVisual(invisible: boolean): void {

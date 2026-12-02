@@ -15,6 +15,7 @@ import { SoundEngine } from '../audio/SoundEngine';
 
 interface TraceSample {
   x: number;
+  y: number;
   z: number;
   yaw: number;
   moveYaw: number;
@@ -168,7 +169,7 @@ export class SkillManager {
         const target = this.traceHistory[0];
         this.fx.spawnImpactBurst(player.position, 14);
 
-        player.position.set(target.x, 0, target.z);
+        player.position.set(target.x, target.y, target.z);
         player.verticalVel = 0;
         player.isAirborne = false;
         player.yaw = target.yaw;
@@ -241,7 +242,8 @@ export class SkillManager {
     onCameraTrauma: (amount: number) => void,
   ): void {
     for (const cop of police.units) {
-      if (cop.stunTimer > 2.5) continue;
+      if (cop.destroyed || cop.stunTimer > 2.5) continue;
+      if (Math.abs(cop.pos.y - player.position.y) > 2.0) continue;
       const dx = cop.pos.x - player.position.x;
       const dz = cop.pos.z - player.position.z;
       const distSq = dx * dx + dz * dz;
@@ -254,11 +256,9 @@ export class SkillManager {
         cop.speed = 25;
         cop.yaw = Math.atan2(-this.tmpPush.x, -this.tmpPush.z);
         cop.stunTimer = 3.2;
-        police.copsJuked += 1;
+        police.damageCop(cop, 45, onCameraTrauma);
         this.fx.spawnImpactBurst(cop.pos, 16);
         onCameraTrauma(0.35);
-        this.bus.emit('scoreChanged', { score: 0, delta: 200 });
-        this.bus.emit('popup', { text: 'COP BLASTED! +200', tone: 'gold' });
       }
     }
   }
@@ -313,6 +313,7 @@ export class SkillManager {
         this.traceSampleAccum = 0;
         this.traceHistory.push({
           x: player.position.x,
+          y: player.position.y,
           z: player.position.z,
           yaw: player.yaw,
           moveYaw: player.moveYaw,
@@ -325,7 +326,7 @@ export class SkillManager {
       }
       if (this.cooldownRemaining <= 0 && this.traceHistory.length > 0) {
         const oldest = this.traceHistory[0];
-        this.traceAnchorMesh.position.set(oldest.x, 0.04, oldest.z);
+        this.traceAnchorMesh.position.set(oldest.x, oldest.y + 0.05, oldest.z);
         this.traceAnchorMesh.visible = true;
       } else {
         this.traceAnchorMesh.visible = false;

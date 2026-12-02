@@ -342,4 +342,90 @@ export class SoundEngine {
     this.playImpact(1.0);
     this.playBoost(true);
   }
+
+  playFarePickup(): void {
+    this.playPickup();
+  }
+
+  playFareDelivered(): void {
+    this.playJuke();
+  }
+
+  playItemThrow(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(320, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  playEmpJammer(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1400, now);
+    osc.frequency.exponentialRampToValueAtTime(90, now + 0.42);
+    g.gain.setValueAtTime(0.2, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.46);
+  }
+
+  playFirecrackerPop(): void {
+    this.playImpact(0.75);
+  }
+
+  playDriftRankUp(tier: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const rootFreq = 392 * Math.pow(1.18, Math.max(0, Math.min(4, tier) - 1));
+    [rootFreq, rootFreq * 1.5].forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      const t = now + i * 0.045;
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.09);
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.15);
+    });
+  }
+
+  playDriftCashIn(tier: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const base = 330 + Math.min(4, Math.max(1, tier)) * 55;
+    const notes = tier >= 3 ? [base, base * 1.25, base * 1.5, base * 2] : [base, base * 1.25, base * 1.5];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = tier >= 3 ? 'sawtooth' : 'triangle';
+      const t = now + i * 0.04;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(tier >= 3 ? 0.11 : 0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  }
 }

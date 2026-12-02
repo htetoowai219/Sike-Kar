@@ -1,4 +1,4 @@
-import { MobileControlScheme, SkillHudState } from '../types';
+import { ItemHudState, MobileControlScheme, SkillHudState } from '../types';
 
 export interface TouchInputSnapshot {
   throttle: number; // 0..1
@@ -8,9 +8,8 @@ export interface TouchInputSnapshot {
   lookBack: boolean;
 }
 
-type RightJoystickRole = 'gas' | 'brake' | 'drift';
 type LeftButtonRole = 'front' | 'back';
-type RightButtonRole = 'left' | 'right' | 'drift';
+type SteerButtonRole = 'drift-left' | 'turn-left' | 'turn-right' | 'drift-right';
 
 export class TouchController {
   private readonly layer: HTMLElement;
@@ -21,20 +20,21 @@ export class TouchController {
   private readonly joyZone: HTMLElement;
   private readonly joyBase: HTMLElement;
   private readonly joyKnob: HTMLElement;
-  private readonly joyGasBtn: HTMLElement;
-  private readonly joyBrakeBtn: HTMLElement;
   private readonly joyDriftBtn: HTMLElement;
   private readonly joySkillBtn: HTMLElement;
+  private readonly joyItemBtn: HTMLElement;
 
-  // Buttons scheme elements
+  // Classic Buttons elements
   private readonly btnPedalZone: HTMLElement;
   private readonly btnFront: HTMLElement;
   private readonly btnBack: HTMLElement;
-  private readonly btnSteerZone: HTMLElement;
+  private readonly btnSteerRow: HTMLElement;
+  private readonly btnDriftLeft: HTMLElement;
   private readonly btnTurnLeft: HTMLElement;
   private readonly btnTurnRight: HTMLElement;
-  private readonly btnDriftBar: HTMLElement;
+  private readonly btnDriftRight: HTMLElement;
   private readonly btnSkillBtn: HTMLElement;
+  private readonly btnItemBtn: HTMLElement;
 
   private joyPointerId: number | null = null;
   private joyCenterX = 0;
@@ -45,26 +45,24 @@ export class TouchController {
   private joyThrottle = 0;
   private joyBrake = 0;
 
-  private readonly joyRightPointers = new Map<
-    number,
-    { startedOn: RightJoystickRole; throttle: boolean; brake: boolean; drift: boolean }
-  >();
-
+  private readonly joyDriftPointers = new Set<number>();
   private readonly btnLeftPointers = new Map<number, LeftButtonRole>();
-  private readonly btnRightPointers = new Map<
+  private readonly btnSteerPointers = new Map<
     number,
-    { startedOn: RightButtonRole; steer: number; drift: boolean }
+    { startedOn: SteerButtonRole; steer: number; drift: boolean }
   >();
 
   private lookBackHeld = false;
   private scheme: MobileControlScheme = 'joystick';
   private visible = false;
+  private currentItemAmmo = 0;
 
-  private readonly maxJoyRadius = 48;
+  private readonly maxJoyRadius = 50;
 
   constructor(
     root: HTMLElement,
     private readonly onActivateSkill: () => void,
+    private readonly onUseItem: () => void,
   ) {
     this.layer = root.querySelector<HTMLElement>('#touch-layer')!;
     this.joystickLayout = root.querySelector<HTMLElement>('#touch-joystick-layout')!;
@@ -73,23 +71,24 @@ export class TouchController {
     this.joyZone = root.querySelector<HTMLElement>('#joy-zone')!;
     this.joyBase = root.querySelector<HTMLElement>('#joy-base')!;
     this.joyKnob = root.querySelector<HTMLElement>('#joy-knob')!;
-    this.joyGasBtn = root.querySelector<HTMLElement>('#joy-gas')!;
-    this.joyBrakeBtn = root.querySelector<HTMLElement>('#joy-brake')!;
     this.joyDriftBtn = root.querySelector<HTMLElement>('#joy-drift')!;
     this.joySkillBtn = root.querySelector<HTMLElement>('#joy-skill')!;
+    this.joyItemBtn = root.querySelector<HTMLElement>('#joy-item')!;
 
     this.btnPedalZone = root.querySelector<HTMLElement>('#btn-pedal-zone')!;
     this.btnFront = root.querySelector<HTMLElement>('#btn-front')!;
     this.btnBack = root.querySelector<HTMLElement>('#btn-back')!;
-    this.btnSteerZone = root.querySelector<HTMLElement>('#btn-steer-zone')!;
+    this.btnSteerRow = root.querySelector<HTMLElement>('#btn-steer-row')!;
+    this.btnDriftLeft = root.querySelector<HTMLElement>('#btn-drift-left')!;
     this.btnTurnLeft = root.querySelector<HTMLElement>('#btn-turn-left')!;
     this.btnTurnRight = root.querySelector<HTMLElement>('#btn-turn-right')!;
-    this.btnDriftBar = root.querySelector<HTMLElement>('#btn-drift-bar')!;
+    this.btnDriftRight = root.querySelector<HTMLElement>('#btn-drift-right')!;
     this.btnSkillBtn = root.querySelector<HTMLElement>('#btn-skill')!;
+    this.btnItemBtn = root.querySelector<HTMLElement>('#btn-item')!;
 
     this.bindJoystickEvents();
     this.bindButtonEvents();
-    this.bindSkillButtons();
+    this.bindActionButtons();
 
     window.addEventListener('blur', () => this.reset());
   }
@@ -97,14 +96,16 @@ export class TouchController {
   static template(): string {
     return `
       <div class="touch-layer hidden" id="touch-layer">
-        <!-- Scheme A: Virtual Joystick (Left) + Skill/Gas/Brake/Drift (Right) -->
+        <!-- Scheme A: Full Omni Joystick (Left) + Drift / Skill / Item (Right) -->
         <div class="touch-scheme" id="touch-joystick-layout">
           <div class="touch-left-slot">
-            <div class="joy-zone" id="joy-zone" aria-label="Steering Joystick">
+            <div class="joy-zone" id="joy-zone" aria-label="Drive and Steer Joystick">
               <div class="joy-base" id="joy-base">
-                <div class="joy-dir-arrows">
-                  <span>◀</span>
-                  <span>▶</span>
+                <div class="joy-dir-arrows joy-arrows-hv">
+                  <span class="ja-up">▲</span>
+                  <span class="ja-left">◀</span>
+                  <span class="ja-right">▶</span>
+                  <span class="ja-down">▼</span>
                 </div>
                 <div class="joy-knob" id="joy-knob"></div>
               </div>
@@ -113,23 +114,27 @@ export class TouchController {
 
           <div class="touch-right-slot">
             <div class="joy-action-cluster" id="joy-action-cluster">
-              <div class="mobile-skill-row">
-                <button type="button" class="t-pad t-skill-btn" id="joy-skill">
-                  <span class="t-skill-cd"></span>
-                  <span class="t-skill-icon">💥</span>
-                  <span class="t-skill-tag">READY</span>
+              <div class="mobile-ability-row">
+                <button type="button" class="t-pad t-item-btn disabled" id="joy-item" aria-label="Use Road Item">
+                  <img class="t-item-img hidden" src="" alt="" />
+                  <span class="t-item-empty">NO ITEM</span>
+                  <span class="t-item-tag"></span>
                 </button>
-                <button type="button" class="t-pad t-drift-pill" id="joy-drift">🔥 DRIFT</button>
+                <button type="button" class="t-pad t-skill-btn" id="joy-skill" data-skill="boom" aria-label="Activate Skill">
+                  <span class="t-skill-cd"></span>
+                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
+                  <span class="t-skill-timer hidden"></span>
+                </button>
               </div>
-              <div class="joy-pedal-row">
-                <button type="button" class="t-pad t-brake-pad" id="joy-brake">BRAKE ▼</button>
-                <button type="button" class="t-pad t-gas-pad" id="joy-gas">GAS ▲</button>
-              </div>
+              <button type="button" class="t-pad t-drift-main" id="joy-drift" aria-label="Drift">
+                <img class="t-drift-img" src="/assets/ui/drift.webp" alt="" />
+                <span>DRIFT</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- Scheme B: Classic Pedals (Left: Front/Back) + Skill/Turn Buttons/Drift (Right) -->
+        <!-- Scheme B: Classic Pedals (Left) + Skill/Item + 4-Button Steer/Drift (Right) -->
         <div class="touch-scheme hidden" id="touch-buttons-layout">
           <div class="touch-left-slot">
             <div class="btn-pedal-zone" id="btn-pedal-zone">
@@ -140,72 +145,39 @@ export class TouchController {
 
           <div class="touch-right-slot">
             <div class="btn-steer-zone" id="btn-steer-zone">
-              <div class="mobile-skill-row">
-                <button type="button" class="t-pad t-skill-btn" id="btn-skill">
-                  <span class="t-skill-cd"></span>
-                  <span class="t-skill-icon">💥</span>
-                  <span class="t-skill-tag">READY</span>
+              <div class="mobile-ability-row">
+                <button type="button" class="t-pad t-item-btn disabled" id="btn-item" aria-label="Use Road Item">
+                  <img class="t-item-img hidden" src="" alt="" />
+                  <span class="t-item-empty">NO ITEM</span>
+                  <span class="t-item-tag"></span>
                 </button>
-                <button type="button" class="t-pad t-drift-bar" id="btn-drift-bar">🔥 DRIFT</button>
+                <button type="button" class="t-pad t-skill-btn" id="btn-skill" data-skill="boom" aria-label="Activate Skill">
+                  <span class="t-skill-cd"></span>
+                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
+                  <span class="t-skill-timer hidden"></span>
+                </button>
               </div>
-              <div class="btn-turn-row">
-                <button type="button" class="t-pad t-turn-pad" id="btn-turn-left">◀</button>
-                <button type="button" class="t-pad t-turn-pad" id="btn-turn-right">▶</button>
+              <div class="btn-steer-4row" id="btn-steer-row">
+                <button type="button" class="t-pad t-steer-pad t-drift-steer" id="btn-drift-left" aria-label="Drift Left">
+                  <span class="t-steer-arrow">↞</span>
+                  <span class="t-drift-micro">DRIFT</span>
+                </button>
+                <button type="button" class="t-pad t-steer-pad" id="btn-turn-left" aria-label="Steer Left">
+                  <span class="t-steer-arrow">◀</span>
+                </button>
+                <button type="button" class="t-pad t-steer-pad" id="btn-turn-right" aria-label="Steer Right">
+                  <span class="t-steer-arrow">▶</span>
+                </button>
+                <button type="button" class="t-pad t-steer-pad t-drift-steer" id="btn-drift-right" aria-label="Drift Right">
+                  <span class="t-steer-arrow">↠</span>
+                  <span class="t-drift-micro">DRIFT</span>
+                </button>
               </div>
             </div>
           </div>
         </div>
       </div>
     `;
-  }
-
-  private bindSkillButtons(): void {
-    const bind = (el: HTMLElement) => {
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.onActivateSkill();
-      });
-    };
-    bind(this.joySkillBtn);
-    bind(this.btnSkillBtn);
-  }
-
-  updateSkillState(state: SkillHudState): void {
-    const buttons = [this.joySkillBtn, this.btnSkillBtn];
-    const cdFrac =
-      state.activeRemaining > 0
-        ? 0
-        : state.maxCooldown > 0
-          ? Math.min(1, state.cooldownRemaining / state.maxCooldown)
-          : 0;
-
-    for (const btn of buttons) {
-      const iconEl = btn.querySelector<HTMLElement>('.t-skill-icon')!;
-      const tagEl = btn.querySelector<HTMLElement>('.t-skill-tag')!;
-      const cdEl = btn.querySelector<HTMLElement>('.t-skill-cd')!;
-
-      iconEl.textContent = state.icon;
-      tagEl.textContent =
-        state.cooldownRemaining > 0
-          ? `${Math.ceil(state.cooldownRemaining)}s`
-          : state.activeRemaining > 0
-            ? state.skillId === 'tar'
-              ? 'STOP'
-              : `${state.activeRemaining.toFixed(1)}s`
-            : state.highlight === 'rammed_penalty'
-              ? '2× CD!'
-              : state.highlight === 'rammed_boost'
-                ? 'BLAST!'
-                : 'SKILL';
-
-      cdEl.style.height = `${Math.round(cdFrac * 100)}%`;
-
-      btn.classList.toggle('on-cd', state.cooldownRemaining > 0 && state.activeRemaining <= 0);
-      btn.classList.toggle('hl-rammed-boost', state.highlight === 'rammed_boost');
-      btn.classList.toggle('hl-rammed-penalty', state.highlight === 'rammed_penalty');
-      btn.classList.toggle('hl-active-toggle', state.highlight === 'active_toggle');
-    }
   }
 
   setVisible(visible: boolean): void {
@@ -217,55 +189,96 @@ export class TouchController {
   }
 
   setScheme(scheme: MobileControlScheme): void {
-    if (this.scheme !== scheme) {
-      this.reset();
-    }
+    if (this.scheme === scheme) return;
     this.scheme = scheme;
+    this.reset();
     this.joystickLayout.classList.toggle('hidden', scheme !== 'joystick');
     this.buttonsLayout.classList.toggle('hidden', scheme !== 'buttons');
   }
 
-  setLookBackHeld(held: boolean): void {
-    this.lookBackHeld = held;
+  setLookBack(active: boolean): void {
+    this.lookBackHeld = active;
   }
 
-  reset(): void {
-    this.joyPointerId = null;
-    this.joySteer = 0;
-    this.joyThrottle = 0;
-    this.joyBrake = 0;
-    this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
-    this.joyBase.classList.remove('active');
+  updateSkillState(skill: SkillHudState): void {
+    const isLive = skill.activeRemaining > 0 || skill.highlight === 'active_toggle';
+    const isCooldown = skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
 
-    this.joyRightPointers.clear();
-    this.btnLeftPointers.clear();
-    this.btnRightPointers.clear();
-    this.lookBackHeld = false;
+    for (const btn of [this.joySkillBtn, this.btnSkillBtn]) {
+      btn.dataset.skill = skill.skillId;
+      const img = btn.querySelector<HTMLImageElement>('.t-skill-img')!;
+      const timer = btn.querySelector<HTMLElement>('.t-skill-timer')!;
+      const cd = btn.querySelector<HTMLElement>('.t-skill-cd')!;
+      if (img.getAttribute('src') !== skill.icon) {
+        img.src = skill.icon;
+      }
 
-    this.syncVisualStates();
+      if (isLive) {
+        timer.textContent = skill.skillId === 'tar' ? 'STOP' : `${skill.activeRemaining.toFixed(1)}s`;
+        timer.classList.remove('hidden');
+        timer.classList.add('is-live');
+      } else if (isCooldown) {
+        timer.textContent = `${Math.ceil(skill.cooldownRemaining)}s`;
+        timer.classList.remove('hidden', 'is-live');
+      } else {
+        timer.textContent = '';
+        timer.classList.add('hidden');
+        timer.classList.remove('is-live');
+      }
+
+      const pct =
+        isCooldown && skill.maxCooldown > 0
+          ? Math.min(1, skill.cooldownRemaining / skill.maxCooldown) * 100
+          : 0;
+      cd.style.height = `${pct.toFixed(1)}%`;
+
+      btn.classList.toggle('on-cooldown', isCooldown);
+      btn.classList.toggle('is-active', isLive);
+      btn.classList.toggle('hl-rammed-boost', skill.highlight === 'rammed_boost');
+      btn.classList.toggle('hl-rammed-penalty', skill.highlight === 'rammed_penalty');
+    }
   }
 
-  getSnapshot(): TouchInputSnapshot {
+  updateItemState(item: ItemHudState): void {
+    this.currentItemAmmo = item.itemId ? item.ammo : 0;
+    const hasItem = Boolean(item.itemId && item.ammo > 0);
+
+    for (const btn of [this.joyItemBtn, this.btnItemBtn]) {
+      btn.dataset.item = hasItem && item.itemId ? item.itemId : '';
+      const img = btn.querySelector<HTMLImageElement>('.t-item-img')!;
+      const empty = btn.querySelector<HTMLElement>('.t-item-empty')!;
+      const tag = btn.querySelector<HTMLElement>('.t-item-tag')!;
+
+      btn.classList.toggle('disabled', !hasItem);
+      btn.classList.toggle('has-item', hasItem);
+
+      if (hasItem && item.itemId) {
+        if (img.getAttribute('src') !== item.icon) {
+          img.src = item.icon;
+        }
+        img.classList.remove('hidden');
+        empty.classList.add('hidden');
+        tag.textContent = `×${item.ammo}`;
+        tag.classList.remove('hidden');
+      } else {
+        img.classList.add('hidden');
+        empty.classList.remove('hidden');
+        tag.classList.add('hidden');
+      }
+    }
+  }
+
+  sample(): TouchInputSnapshot {
     if (!this.visible) {
       return { throttle: 0, brake: 0, steer: 0, drift: false, lookBack: false };
     }
 
     if (this.scheme === 'joystick') {
-      let throttle = this.joyThrottle;
-      let brake = this.joyBrake;
-      let drift = false;
-
-      for (const entry of this.joyRightPointers.values()) {
-        if (entry.throttle) throttle = 1;
-        if (entry.brake) brake = 1;
-        if (entry.drift) drift = true;
-      }
-
       return {
-        throttle,
-        brake,
+        throttle: this.joyThrottle,
+        brake: this.joyBrake,
         steer: this.joySteer,
-        drift,
+        drift: this.joyDriftPointers.size > 0,
         lookBack: this.lookBackHeld,
       };
     }
@@ -274,280 +287,338 @@ export class TouchController {
     let brake = 0;
     for (const role of this.btnLeftPointers.values()) {
       if (role === 'front') throttle = 1;
-      else if (role === 'back') brake = 1;
+      if (role === 'back') brake = 1;
     }
 
-    let explicitSteer = 0;
-    let hasExplicitTurn = false;
-    let barSteer = 0;
+    let steerSum = 0;
+    let steerCount = 0;
     let drift = false;
-
-    for (const entry of this.btnRightPointers.values()) {
-      if (entry.drift) drift = true;
-      if (entry.startedOn === 'left' || entry.startedOn === 'right') {
-        hasExplicitTurn = true;
-        explicitSteer += entry.steer;
-      } else {
-        barSteer = entry.steer;
+    for (const state of this.btnSteerPointers.values()) {
+      if (state.steer !== 0) {
+        steerSum += state.steer;
+        steerCount += 1;
       }
+      if (state.drift) drift = true;
     }
-
-    const steer = Math.max(-1, Math.min(1, hasExplicitTurn ? explicitSteer : barSteer));
 
     return {
       throttle,
       brake,
-      steer,
+      steer: steerCount > 0 ? Math.max(-1, Math.min(1, steerSum / steerCount)) : 0,
       drift,
       lookBack: this.lookBackHeld,
     };
+  }
+
+  reset(): void {
+    this.joyPointerId = null;
+    this.joySteer = 0;
+    this.joyThrottle = 0;
+    this.joyBrake = 0;
+    this.resetJoystickVisual();
+
+    this.joyDriftPointers.clear();
+    this.btnLeftPointers.clear();
+    this.btnSteerPointers.clear();
+    this.lookBackHeld = false;
+    this.syncVisualStates();
+  }
+
+  private bindActionButtons(): void {
+    for (const btn of [this.joySkillBtn, this.btnSkillBtn]) {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.add('active');
+        this.onActivateSkill();
+      });
+      const clear = () => btn.classList.remove('active');
+      btn.addEventListener('pointerup', clear);
+      btn.addEventListener('pointercancel', clear);
+    }
+
+    for (const btn of [this.joyItemBtn, this.btnItemBtn]) {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.currentItemAmmo <= 0) return;
+        btn.classList.add('active');
+        this.onUseItem();
+      });
+      const clear = () => btn.classList.remove('active');
+      btn.addEventListener('pointerup', clear);
+      btn.addEventListener('pointercancel', clear);
+    }
   }
 
   private bindJoystickEvents(): void {
     this.joyZone.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       if (this.joyPointerId !== null) return;
-
       this.joyPointerId = e.pointerId;
       try {
         this.joyZone.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore synthetic event environments without pointer capture support
+        // Ignore if capture fails on synthetic events
       }
 
       const rect = this.joyZone.getBoundingClientRect();
-      this.joyCenterX = rect.left + rect.width * 0.5;
-      this.joyCenterY = rect.top + rect.height * 0.5;
+      this.joyAnchorX = rect.left + rect.width * 0.5;
+      this.joyAnchorY = rect.top + rect.height * 0.5;
 
-      const offX = e.clientX - this.joyCenterX;
-      const offY = e.clientY - this.joyCenterY;
-      const offDist = Math.hypot(offX, offY);
-      const maxAnchorShift = 20;
-      if (offDist > maxAnchorShift) {
-        this.joyAnchorX = this.joyCenterX + (offX / offDist) * maxAnchorShift;
-        this.joyAnchorY = this.joyCenterY + (offY / offDist) * maxAnchorShift;
-      } else {
-        this.joyAnchorX = e.clientX;
-        this.joyAnchorY = e.clientY;
-      }
+      const maxOriginShift = Math.max(0, rect.width * 0.5 - 56);
+      const clampedStartX = Math.max(
+        this.joyAnchorX - maxOriginShift,
+        Math.min(this.joyAnchorX + maxOriginShift, e.clientX),
+      );
+      const clampedStartY = Math.max(
+        this.joyAnchorY - maxOriginShift,
+        Math.min(this.joyAnchorY + maxOriginShift, e.clientY),
+      );
+      this.joyCenterX = clampedStartX;
+      this.joyCenterY = clampedStartY;
 
       this.joyBase.classList.add('active');
+      this.joyBase.style.transform = `translate3d(${clampedStartX - this.joyAnchorX}px, ${clampedStartY - this.joyAnchorY}px, 0)`;
       this.updateJoystickFromPointer(e.clientX, e.clientY);
     });
 
-    this.joyZone.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== this.joyPointerId) return;
+    const onJoyMove = (e: PointerEvent) => {
+      if (this.joyPointerId !== e.pointerId) return;
       e.preventDefault();
       this.updateJoystickFromPointer(e.clientX, e.clientY);
-    });
+    };
 
-    const releaseJoy = (e: PointerEvent): void => {
-      if (e.pointerId !== this.joyPointerId) return;
+    const onJoyUp = (e: PointerEvent) => {
+      if (this.joyPointerId !== e.pointerId) return;
       this.joyPointerId = null;
       this.joySteer = 0;
       this.joyThrottle = 0;
       this.joyBrake = 0;
-      this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
-      this.joyBase.classList.remove('active');
-    };
-    this.joyZone.addEventListener('pointerup', releaseJoy);
-    this.joyZone.addEventListener('pointercancel', releaseJoy);
-
-    const bindJoyRight = (el: HTMLElement, role: RightJoystickRole): void => {
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic pointer capture limitations
-        }
-        this.joyRightPointers.set(e.pointerId, {
-          startedOn: role,
-          throttle: role === 'gas',
-          brake: role === 'brake',
-          drift: role === 'drift',
-        });
-        this.syncVisualStates();
-      });
-
-      el.addEventListener('pointermove', (e) => {
-        const entry = this.joyRightPointers.get(e.pointerId);
-        if (!entry) return;
-        const driftRect = this.joyDriftBtn.getBoundingClientRect();
-        const gasRect = this.joyGasBtn.getBoundingClientRect();
-        const overDrift =
-          e.clientY <= driftRect.bottom + 8 &&
-          e.clientX >= driftRect.left - 16 &&
-          e.clientX <= driftRect.right + 16;
-        const overGas = e.clientX >= gasRect.left - 10 && e.clientY >= gasRect.top - 8;
-
-        if (entry.startedOn === 'gas') {
-          entry.throttle = true;
-          entry.drift = overDrift;
-        } else if (entry.startedOn === 'brake') {
-          entry.brake = !overDrift;
-          entry.drift = overDrift;
-        } else {
-          entry.drift = true;
-          entry.throttle = overGas;
-        }
-        this.syncVisualStates();
-      });
-
-      const release = (e: PointerEvent): void => {
-        if (this.joyRightPointers.delete(e.pointerId)) {
-          this.syncVisualStates();
-        }
-      };
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
+      this.resetJoystickVisual();
     };
 
-    bindJoyRight(this.joyGasBtn, 'gas');
-    bindJoyRight(this.joyBrakeBtn, 'brake');
-    bindJoyRight(this.joyDriftBtn, 'drift');
+    this.joyZone.addEventListener('pointermove', onJoyMove);
+    this.joyZone.addEventListener('pointerup', onJoyUp);
+    this.joyZone.addEventListener('pointercancel', onJoyUp);
+
+    // Joystick Drift Button
+    this.joyDriftBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      try {
+        this.joyDriftBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      this.joyDriftPointers.add(e.pointerId);
+      this.syncVisualStates();
+    });
+
+    const onDriftUp = (e: PointerEvent) => {
+      if (this.joyDriftPointers.delete(e.pointerId)) {
+        this.syncVisualStates();
+      }
+    };
+    this.joyDriftBtn.addEventListener('pointerup', onDriftUp);
+    this.joyDriftBtn.addEventListener('pointercancel', onDriftUp);
   }
 
   private updateJoystickFromPointer(clientX: number, clientY: number): void {
-    let dx = clientX - this.joyAnchorX;
-    let dy = clientY - this.joyAnchorY;
+    const dx = clientX - this.joyCenterX;
+    const dy = clientY - this.joyCenterY;
     const dist = Math.hypot(dx, dy);
-    if (dist > this.maxJoyRadius) {
-      dx = (dx / dist) * this.maxJoyRadius;
-      dy = (dy / dist) * this.maxJoyRadius;
-    }
+    const scale = dist > this.maxJoyRadius ? this.maxJoyRadius / dist : 1;
+    const clampedX = dx * scale;
+    const clampedY = dy * scale;
 
-    this.joyKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+    this.joyKnob.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0)`;
 
-    const nx = dx / this.maxJoyRadius;
-    const ny = dy / this.maxJoyRadius;
+    const normX = clampedX / this.maxJoyRadius;
+    const normY = clampedY / this.maxJoyRadius;
 
-    const dead = 0.1;
-    const absX = Math.abs(nx);
-    if (absX <= dead) {
+    // Horizontal axis: drag left -> steer left (+1), drag right -> steer right (-1)
+    const absX = Math.abs(normX);
+    if (absX < 0.14) {
       this.joySteer = 0;
     } else {
-      const norm = (absX - dead) / (1 - dead);
-      this.joySteer = -Math.sign(nx) * Math.pow(norm, 1.15);
+      const mag = (absX - 0.14) / 0.86;
+      this.joySteer = Math.sign(-normX) * Math.min(1, mag);
     }
 
-    if (ny < -0.32) {
-      this.joyThrottle = Math.min(1, (-ny - 0.32) / 0.55);
+    // Vertical axis: drag UP (negative Y) -> throttle, drag DOWN (positive Y) -> brake/reverse
+    if (normY < -0.14) {
+      this.joyThrottle = Math.min(1, (-normY - 0.14) / 0.86);
       this.joyBrake = 0;
-    } else if (ny > 0.42) {
+    } else if (normY > 0.18) {
       this.joyThrottle = 0;
-      this.joyBrake = Math.min(1, (ny - 0.42) / 0.5);
+      this.joyBrake = Math.min(1, (normY - 0.18) / 0.82);
     } else {
       this.joyThrottle = 0;
       this.joyBrake = 0;
     }
   }
 
-  private bindButtonEvents(): void {
-    const pickPedalRole = (clientY: number): LeftButtonRole => {
-      const frontRect = this.btnFront.getBoundingClientRect();
-      const backRect = this.btnBack.getBoundingClientRect();
-      const splitY = (frontRect.bottom + backRect.top) * 0.5;
-      return clientY <= splitY ? 'front' : 'back';
-    };
+  private resetJoystickVisual(): void {
+    this.joyBase.classList.remove('active');
+    this.joyBase.style.transform = 'translate3d(0px, 0px, 0)';
+    this.joyKnob.style.transform = 'translate3d(0px, 0px, 0)';
+  }
 
+  private bindButtonEvents(): void {
+    // Left pedals: Front / Back (with thumb slide across zone)
     this.btnPedalZone.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       try {
         this.btnPedalZone.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore synthetic pointer capture limitations
+        // Ignore
       }
-      this.btnLeftPointers.set(e.pointerId, pickPedalRole(e.clientY));
-      this.syncVisualStates();
+      const role = this.resolveLeftButtonAt(e.clientX, e.clientY);
+      if (role) {
+        this.btnLeftPointers.set(e.pointerId, role);
+        this.syncVisualStates();
+      }
     });
 
     this.btnPedalZone.addEventListener('pointermove', (e) => {
       if (!this.btnLeftPointers.has(e.pointerId)) return;
       e.preventDefault();
-      this.btnLeftPointers.set(e.pointerId, pickPedalRole(e.clientY));
-      this.syncVisualStates();
+      const role = this.resolveLeftButtonAt(e.clientX, e.clientY);
+      if (role) {
+        this.btnLeftPointers.set(e.pointerId, role);
+        this.syncVisualStates();
+      }
     });
 
-    const releaseLeft = (e: PointerEvent): void => {
+    const clearLeft = (e: PointerEvent) => {
       if (this.btnLeftPointers.delete(e.pointerId)) {
         this.syncVisualStates();
       }
     };
-    this.btnPedalZone.addEventListener('pointerup', releaseLeft);
-    this.btnPedalZone.addEventListener('pointercancel', releaseLeft);
+    this.btnPedalZone.addEventListener('pointerup', clearLeft);
+    this.btnPedalZone.addEventListener('pointercancel', clearLeft);
 
-    const bindRightBtn = (el: HTMLElement, role: RightButtonRole): void => {
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        try {
-          el.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore synthetic pointer capture limitations
-        }
+    // Right 4-button steer row: [Drift-L] [Left] [Right] [Drift-R]
+    this.btnSteerRow.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      try {
+        this.btnSteerRow.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      const role = this.resolveSteerButtonAt(e.clientX, e.clientY);
+      if (!role) return;
+      this.btnSteerPointers.set(e.pointerId, this.stateForSteerRole(role));
+      this.syncVisualStates();
+    });
 
-        let steer = 0;
-        if (role === 'left') {
-          steer = 1;
-        } else if (role === 'right') {
-          steer = -1;
-        } else {
-          const zoneRect = this.btnSteerZone.getBoundingClientRect();
-          const midX = zoneRect.left + zoneRect.width * 0.5;
-          steer = e.clientX <= midX ? 1 : -1;
-        }
+    this.btnSteerRow.addEventListener('pointermove', (e) => {
+      const current = this.btnSteerPointers.get(e.pointerId);
+      if (!current) return;
+      e.preventDefault();
+      const role = this.resolveSteerButtonAt(e.clientX, e.clientY);
+      if (!role) return;
+      const next = this.stateForSteerRole(role);
+      current.steer = next.steer;
+      current.drift = next.drift;
+      this.syncVisualStates();
+    });
 
-        this.btnRightPointers.set(e.pointerId, {
-          startedOn: role,
-          steer,
-          drift: role === 'drift',
-        });
+    const clearSteer = (e: PointerEvent) => {
+      if (this.btnSteerPointers.delete(e.pointerId)) {
         this.syncVisualStates();
-      });
-
-      el.addEventListener('pointermove', (e) => {
-        const entry = this.btnRightPointers.get(e.pointerId);
-        if (!entry) return;
-
-        const zoneRect = this.btnSteerZone.getBoundingClientRect();
-        const driftRect = this.btnDriftBar.getBoundingClientRect();
-        const midX = zoneRect.left + zoneRect.width * 0.5;
-        const overDrift = e.clientY <= driftRect.bottom + 8;
-
-        if (entry.startedOn === 'left' || entry.startedOn === 'right') {
-          entry.drift = overDrift;
-          entry.steer = e.clientX <= midX ? 1 : -1;
-        } else {
-          entry.drift = true;
-          entry.steer = e.clientX <= midX ? 1 : -1;
-        }
-        this.syncVisualStates();
-      });
-
-      const release = (e: PointerEvent): void => {
-        if (this.btnRightPointers.delete(e.pointerId)) {
-          this.syncVisualStates();
-        }
-      };
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
+      }
     };
+    this.btnSteerRow.addEventListener('pointerup', clearSteer);
+    this.btnSteerRow.addEventListener('pointercancel', clearSteer);
+  }
 
-    bindRightBtn(this.btnTurnLeft, 'left');
-    bindRightBtn(this.btnTurnRight, 'right');
-    bindRightBtn(this.btnDriftBar, 'drift');
+  private stateForSteerRole(role: SteerButtonRole): {
+    startedOn: SteerButtonRole;
+    steer: number;
+    drift: boolean;
+  } {
+    switch (role) {
+      case 'drift-left':
+        return { startedOn: role, steer: 1, drift: true };
+      case 'turn-left':
+        return { startedOn: role, steer: 1, drift: false };
+      case 'turn-right':
+        return { startedOn: role, steer: -1, drift: false };
+      case 'drift-right':
+        return { startedOn: role, steer: -1, drift: true };
+    }
+  }
+
+  private resolveLeftButtonAt(x: number, y: number): LeftButtonRole | null {
+    const frontRect = this.btnFront.getBoundingClientRect();
+    if (this.hitRect(frontRect, x, y, 8)) return 'front';
+    const backRect = this.btnBack.getBoundingClientRect();
+    if (this.hitRect(backRect, x, y, 8)) return 'back';
+    return y < (frontRect.bottom + backRect.top) * 0.5 ? 'front' : 'back';
+  }
+
+  private resolveSteerButtonAt(x: number, y: number): SteerButtonRole | null {
+    const candidates: Array<{ role: SteerButtonRole; rect: DOMRect }> = [
+      { role: 'drift-left', rect: this.btnDriftLeft.getBoundingClientRect() },
+      { role: 'turn-left', rect: this.btnTurnLeft.getBoundingClientRect() },
+      { role: 'turn-right', rect: this.btnTurnRight.getBoundingClientRect() },
+      { role: 'drift-right', rect: this.btnDriftRight.getBoundingClientRect() },
+    ];
+
+    for (const c of candidates) {
+      if (this.hitRect(c.rect, x, y, 4)) return c.role;
+    }
+
+    // Nearest horizontal center fallback while sliding finger inside row
+    let best: SteerButtonRole = 'turn-left';
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const cx = c.rect.left + c.rect.width * 0.5;
+      const dist = Math.abs(x - cx);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = c.role;
+      }
+    }
+    return best;
+  }
+
+  private hitRect(rect: DOMRect, x: number, y: number, pad: number): boolean {
+    return (
+      x >= rect.left - pad &&
+      x <= rect.right + pad &&
+      y >= rect.top - pad &&
+      y <= rect.bottom + pad
+    );
   }
 
   private syncVisualStates(): void {
-    const snap = this.getSnapshot();
-    this.joyGasBtn.classList.toggle('pressed', snap.throttle > 0.5);
-    this.joyBrakeBtn.classList.toggle('pressed', snap.brake > 0.5);
-    this.joyDriftBtn.classList.toggle('pressed', snap.drift);
+    this.joyDriftBtn.classList.toggle('active', this.joyDriftPointers.size > 0);
 
-    this.btnFront.classList.toggle('pressed', snap.throttle > 0.5);
-    this.btnBack.classList.toggle('pressed', snap.brake > 0.5);
-    this.btnTurnLeft.classList.toggle('pressed', snap.steer > 0.25);
-    this.btnTurnRight.classList.toggle('pressed', snap.steer < -0.25);
-    this.btnDriftBar.classList.toggle('pressed', snap.drift);
+    let frontActive = false;
+    let backActive = false;
+    for (const role of this.btnLeftPointers.values()) {
+      if (role === 'front') frontActive = true;
+      if (role === 'back') backActive = true;
+    }
+    this.btnFront.classList.toggle('active', frontActive);
+    this.btnBack.classList.toggle('active', backActive);
+
+    let driftLeftActive = false;
+    let turnLeftActive = false;
+    let turnRightActive = false;
+    let driftRightActive = false;
+    for (const s of this.btnSteerPointers.values()) {
+      if (s.steer > 0 && s.drift) driftLeftActive = true;
+      else if (s.steer > 0 && !s.drift) turnLeftActive = true;
+      else if (s.steer < 0 && !s.drift) turnRightActive = true;
+      else if (s.steer < 0 && s.drift) driftRightActive = true;
+    }
+
+    this.btnDriftLeft.classList.toggle('active', driftLeftActive);
+    this.btnTurnLeft.classList.toggle('active', turnLeftActive);
+    this.btnTurnRight.classList.toggle('active', turnRightActive);
+    this.btnDriftRight.classList.toggle('active', driftRightActive);
   }
 }

@@ -34,9 +34,9 @@ export class ChaseCamera {
   reset(targetPos: THREE.Vector3, yaw: number): void {
     forwardFromYaw(yaw, this.tmpFwd);
     this.currentPos.copy(targetPos).addScaledVector(this.tmpFwd, -8.5);
-    this.currentPos.y = 4.4;
+    this.currentPos.y = targetPos.y + 4.4;
     this.currentLook.copy(targetPos).addScaledVector(this.tmpFwd, 4.5);
-    this.currentLook.y = 1.4;
+    this.currentLook.y = targetPos.y + 1.4;
     this.trauma = 0;
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLook);
@@ -77,19 +77,26 @@ export class ChaseCamera {
       .copy(targetPos)
       .addScaledVector(this.tmpFwd, -followDist * dirMult)
       .addScaledVector(this.tmpRight, 0.25 * dirMult);
-    this.desiredPos.y = followHeight;
+    this.desiredPos.y = targetPos.y + followHeight;
 
-    // Prevent camera from clipping inside buildings or overhanging awnings
-    if (!world.hasLineOfSight(targetPos.x, targetPos.z, this.desiredPos.x, this.desiredPos.z, 1.15)) {
+    // Prevent ground buildings/awnings from obstructing view (skip when elevated on flyover)
+    if (
+      targetPos.y < 2.0 &&
+      !world.hasLineOfSight(targetPos.x, targetPos.z, this.desiredPos.x, this.desiredPos.z, 1.15)
+    ) {
       this.desiredPos.lerp(targetPos, 0.52);
-      this.desiredPos.y = followHeight + 2.2;
+      this.desiredPos.y = targetPos.y + followHeight + 2.2;
     }
+
+    // Keep camera safely above the surface (e.g. when climbing or crossing the flyover bridge)
+    const camGroundY = world.getSurfaceHeight(this.desiredPos.x, this.desiredPos.z, targetPos.y);
+    this.desiredPos.y = Math.max(this.desiredPos.y, camGroundY + 2.4);
 
     this.desiredLook
       .copy(targetPos)
       .addScaledVector(this.tmpFwd, 4.5 * dirMult)
       .addScaledVector(this.tmpRight, 0.2 * dirMult);
-    this.desiredLook.y = 1.35;
+    this.desiredLook.y = targetPos.y + 1.35;
 
     const posLerp = 1 - Math.exp(-8.5 * dt);
     const lookLerp = 1 - Math.exp(-12.0 * dt);

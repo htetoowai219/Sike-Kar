@@ -68,6 +68,25 @@ export interface TarPuddle {
   ownerGraceTimer: number;
 }
 
+export type LandmarkKind =
+  | 'pagoda'
+  | 'police_station'
+  | 'tea_shop'
+  | 'drift_field'
+  | 'repair_shop'
+  | 'supermarket'
+  | 'monument'
+  | 'park';
+
+export interface LandmarkZone {
+  kind: LandmarkKind;
+  name: string;
+  x: number;
+  z: number;
+  radius: number;
+  color: string;
+}
+
 export interface CollisionResult {
   collided: boolean;
   impactSpeed: number;
@@ -149,10 +168,17 @@ export class TownWorld {
   readonly tollGates: TollGate[] = [];
   readonly ramps: JumpRamp[] = [];
   readonly tarPuddles: TarPuddle[] = [];
+  readonly landmarks: LandmarkZone[] = [];
+
+  readonly policeStationSpawn = new THREE.Vector3(0, 0, -140);
+  readonly teaShopPickupPos = new THREE.Vector3(-96, 0, -38);
+  readonly repairShopPos = new THREE.Vector3(-96, 0, 84);
+  readonly repairShopRadius = 5.8;
 
   readonly extractionPos = new THREE.Vector3(0, 0, -22);
   private extractionGroup!: THREE.Group;
   private extractionActive = false;
+  private teaShopBeacon!: THREE.Mesh;
 
   private pickupPositions: THREE.Vector3[] = [
     new THREE.Vector3(-48, 0, -48),
@@ -187,6 +213,8 @@ export class TownWorld {
     this.buildGroundAndRoads();
     this.buildGoldenPagoda();
     this.buildCityBlocks();
+    this.buildSpecialDistricts();
+    this.buildFlyover();
     this.buildOuterPerimeter();
     this.buildRoadGraph();
     this.buildKnockableProps();
@@ -363,6 +391,21 @@ export class TownWorld {
           continue;
         }
 
+        // Carve out Open Drift Field (96, 96): ix in [5, 6] && iz in [5, 6]
+        if (ix >= 5 && ix <= 6 && iz >= 5 && iz <= 6) {
+          continue;
+        }
+
+        // Carve out Banyan Park at (120, -72): ix === 6 && iz === 2
+        if (ix === 6 && iz === 2) {
+          continue;
+        }
+
+        // Carve out Police Station HQ compound slot at (-24, -175) / (24, -175): ix in [3,4], iz === 0
+        if ((ix === 3 || ix === 4) && iz === 0) {
+          continue;
+        }
+
         // Split selected inner & mid city blocks with Narrow Sike-Kar Shortcut Alleys (width = 5.2m)
         const isInnerOrMid = ix >= 1 && ix <= 6 && iz >= 1 && iz <= 6;
         if (isInnerOrMid && (ix + iz) % 2 === 0) {
@@ -438,6 +481,250 @@ export class TownWorld {
           this.addPalmTree(x0 - 1.6, z0 - 1.6);
         } else {
           this.addTeaShopCorner(x1 + 1.8, z1 + 1.8);
+        }
+      }
+    }
+  }
+
+  private buildSpecialDistricts(): void {
+    this.landmarks.push(
+      { kind: 'pagoda', name: 'Golden Pagoda', x: 0, z: 0, radius: 14, color: '#e5a93b' },
+      { kind: 'police_station', name: 'Police HQ', x: 0, z: -158, radius: 12, color: '#3888ff' },
+      { kind: 'tea_shop', name: 'Grand Tea Shop', x: -96, z: -38, radius: 7, color: '#34d399' },
+      { kind: 'drift_field', name: 'Open Drift Field', x: 96, z: 96, radius: 36, color: '#f59e0b' },
+      { kind: 'repair_shop', name: 'Repair Garage', x: -96, z: 84, radius: 6, color: '#22c55e' },
+      { kind: 'supermarket', name: 'Market Plaza', x: 96, z: -96, radius: 8, color: '#fb7185' },
+      { kind: 'monument', name: 'Heritage Monument', x: -144, z: 0, radius: 7, color: '#facc15' },
+      { kind: 'park', name: 'Banyan Park', x: 120, z: -72, radius: 16, color: '#4ade80' },
+    );
+
+    // 1. Police Station HQ at (0, -165) facing South onto (0, -144)
+    const hq = new THREE.Group();
+    hq.position.set(0, 0, -165);
+    const navyMat = new THREE.MeshStandardMaterial({ color: 0x1a2e4d, roughness: 0.5 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f2f5, roughness: 0.6 });
+    const mainBldg = new THREE.Mesh(new THREE.BoxGeometry(28, 10, 16), whiteMat);
+    mainBldg.position.y = 5;
+    mainBldg.castShadow = true;
+    mainBldg.receiveShadow = true;
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(28.6, 2.2, 16.6), navyMat);
+    trim.position.y = 8.8;
+    const garage = new THREE.Mesh(new THREE.BoxGeometry(12, 4.2, 1.2), navyMat);
+    garage.position.set(0, 2.1, 8.1);
+    const redOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.8, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xff3b4a }),
+    );
+    redOrb.position.set(-10, 11.2, 6);
+    const blueOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.8, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0x3888ff }),
+    );
+    blueOrb.position.set(10, 11.2, 6);
+    hq.add(mainBldg, trim, garage, redOrb, blueOrb);
+    this.group.add(hq);
+    this.colliders.push({ minX: -14, maxX: 14, minZ: -173, maxZ: -157, height: 10, kind: 'building' });
+
+    // 2. Grand Tea Shop Pavilion near (-108, -38) + Spawn Pad ring at (-96, -38)
+    const teaPav = new THREE.Group();
+    teaPav.position.set(-108, 0, -38);
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c4a24, roughness: 0.75 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0xc8372d, roughness: 0.6 });
+    const pavDeck = new THREE.Mesh(new THREE.BoxGeometry(8, 0.3, 10), woodMat);
+    pavDeck.position.y = 0.15;
+    const pavRoof = new THREE.Mesh(new THREE.ConeGeometry(6.8, 2.8, 4), roofMat);
+    pavRoof.position.y = 4.6;
+    pavRoof.rotation.y = Math.PI / 4;
+    pavRoof.castShadow = true;
+    teaPav.add(pavDeck, pavRoof);
+    for (const [px, pz] of [[-3, -4], [3, -4], [-3, 4], [3, 4]]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 3.4, 8), woodMat);
+      post.position.set(px, 1.7, pz);
+      teaPav.add(post);
+    }
+    this.group.add(teaPav);
+    this.colliders.push({ minX: -112, maxX: -104, minZ: -43, maxZ: -33, height: 4, kind: 'building' });
+
+    const teaRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.2, 24),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide }),
+    );
+    teaRing.rotation.x = -Math.PI / 2;
+    teaRing.position.set(this.teaShopPickupPos.x, 0.03, this.teaShopPickupPos.z);
+    this.group.add(teaRing);
+    this.teaShopBeacon = teaRing;
+
+    // 3. Open Drift Field Arena at (96, 96)
+    const driftRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe5a93b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.75,
+    });
+    for (const r of [14, 28]) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.35, r + 0.35, 48), driftRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(96, 0.02, 96);
+      this.group.add(ring);
+    }
+    const flagMat = new THREE.MeshStandardMaterial({
+      color: 0xe5a93b,
+      emissive: 0x5c3a00,
+      emissiveIntensity: 0.35,
+    });
+    for (const [fx, fz] of [[56, 56], [136, 56], [56, 136], [136, 136]]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 5, 8), woodMat);
+      pole.position.set(fx, 2.5, fz);
+      const banner = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 0.12), flagMat);
+      banner.position.set(fx + 0.9, 4.4, fz);
+      this.group.add(pole, banner);
+    }
+
+    // 4. Repair Shop Garage at (-96, 84) with emerald floor bay
+    const bayMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const bayPad = new THREE.Mesh(new THREE.CircleGeometry(this.repairShopRadius, 28), bayMat);
+    bayPad.rotation.x = -Math.PI / 2;
+    bayPad.position.set(this.repairShopPos.x, 0.03, this.repairShopPos.z);
+    this.group.add(bayPad);
+
+    const garageBooth = new THREE.Group();
+    garageBooth.position.set(-108, 0, 84);
+    const gWall = new THREE.Mesh(
+      new THREE.BoxGeometry(7, 4.5, 11),
+      new THREE.MeshStandardMaterial({ color: 0x2a6f56, roughness: 0.6 }),
+    );
+    gWall.position.y = 2.25;
+    gWall.castShadow = true;
+    const gSign = new THREE.Mesh(
+      new THREE.BoxGeometry(1.2, 1.4, 7),
+      new THREE.MeshBasicMaterial({ color: 0xffe07d }),
+    );
+    gSign.position.set(3.6, 3.8, 0);
+    garageBooth.add(gWall, gSign);
+    this.group.add(garageBooth);
+    this.colliders.push({ minX: -111.5, maxX: -104.5, minZ: 78.5, maxZ: 89.5, height: 4.5, kind: 'building' });
+
+    // 5. Supermarket Plaza marker at (96, -96)
+    const mktSign = new THREE.Mesh(
+      new THREE.BoxGeometry(8, 2.4, 1.2),
+      new THREE.MeshBasicMaterial({ color: 0xfb7185 }),
+    );
+    mktSign.position.set(108, 6, -104);
+    this.group.add(mktSign);
+
+    // 6. Heritage Obelisk Monument at (-158, 0)
+    const mon = new THREE.Group();
+    mon.position.set(-158, 0, 0);
+    const monBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(4.2, 4.8, 1.2, 8),
+      new THREE.MeshStandardMaterial({ color: 0xdccbb2 }),
+    );
+    monBase.position.y = 0.6;
+    const obelisk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.6, 1.5, 13, 4),
+      new THREE.MeshStandardMaterial({ color: 0xe5a93b, metalness: 0.6, roughness: 0.3 }),
+    );
+    obelisk.position.y = 7.2;
+    obelisk.castShadow = true;
+    mon.add(monBase, obelisk);
+    this.group.add(mon);
+    this.colliders.push({ minX: -162.5, maxX: -153.5, minZ: -4.5, maxZ: 4.5, height: 13, kind: 'building' });
+
+    // 7. Banyan Park at (120, -72)
+    const parkLawn = new THREE.Mesh(
+      new THREE.BoxGeometry(34, 0.18, 34),
+      new THREE.MeshStandardMaterial({ color: 0x3b7d42, roughness: 0.92 }),
+    );
+    parkLawn.position.set(120, 0.09, -72);
+    parkLawn.receiveShadow = true;
+    this.group.add(parkLawn);
+    for (const [tx, tz] of [[111, -63], [129, -63], [111, -81], [129, -81], [120, -72]]) {
+      this.addPalmTree(tx, tz);
+    }
+  }
+
+  private buildFlyover(): void {
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0x555963, roughness: 0.78 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xe5a93b, roughness: 0.5 });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x8f887d, roughness: 0.85 });
+
+    const deckWidth = 9.2;
+    const deckHeight = 4.6;
+
+    const topDeck = new THREE.Mesh(new THREE.BoxGeometry(deckWidth, 0.5, 32), deckMat);
+    topDeck.position.set(-48, deckHeight - 0.25, 0);
+    topDeck.castShadow = true;
+    topDeck.receiveShadow = true;
+    this.group.add(topDeck);
+
+    for (const rx of [-48 - deckWidth * 0.5 + 0.25, -48 + deckWidth * 0.5 - 0.25]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.9, 32), railMat);
+      rail.position.set(rx, deckHeight + 0.45, 0);
+      rail.castShadow = true;
+      this.group.add(rail);
+    }
+
+    for (const px of [-52.2, -43.8]) {
+      for (const pz of [-9.5, 9.5]) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, deckHeight, 1.1), pillarMat);
+        pillar.position.set(px, deckHeight * 0.5, pz);
+        pillar.castShadow = true;
+        this.group.add(pillar);
+      }
+    }
+
+    const rampLen = 28.38;
+    const slopeAngle = Math.atan2(deckHeight, 28);
+
+    const northRamp = new THREE.Mesh(new THREE.BoxGeometry(deckWidth, 0.45, rampLen), deckMat);
+    northRamp.position.set(-48, deckHeight * 0.5 - 0.2, -30);
+    northRamp.rotation.x = -slopeAngle;
+    northRamp.castShadow = true;
+    northRamp.receiveShadow = true;
+    this.group.add(northRamp);
+
+    const southRamp = new THREE.Mesh(new THREE.BoxGeometry(deckWidth, 0.45, rampLen), deckMat);
+    southRamp.position.set(-48, deckHeight * 0.5 - 0.2, 30);
+    southRamp.rotation.x = slopeAngle;
+    southRamp.castShadow = true;
+    southRamp.receiveShadow = true;
+    this.group.add(southRamp);
+  }
+
+  private flyoverSurfaceAtZ(z: number): number {
+    const az = Math.abs(z);
+    if (az <= 16) return 4.6;
+    if (az <= 44) return 4.6 * ((44 - az) / 28);
+    return 0;
+  }
+
+  getSurfaceHeight(x: number, z: number, currentY: number): number {
+    if (x >= -52.6 && x <= -43.4 && Math.abs(z) <= 44) {
+      const bridgeY = this.flyoverSurfaceAtZ(z);
+      if (currentY >= bridgeY - 1.35) {
+        return bridgeY;
+      }
+    }
+    return 0;
+  }
+
+  enforceFlyoverGuardrails(pos: THREE.Vector3, vel: THREE.Vector3, radius: number): void {
+    if (pos.x >= -53.5 && pos.x <= -42.5 && Math.abs(pos.z) <= 43) {
+      const bridgeY = this.flyoverSurfaceAtZ(pos.z);
+      if (pos.y > 0.7 && pos.y < bridgeY + 1.0 && Math.abs(pos.y - bridgeY) < 1.5) {
+        const minX = -52.2 + radius;
+        const maxX = -43.8 - radius;
+        if (pos.x < minX) {
+          pos.x = minX;
+          if (vel.x < 0) vel.x *= -0.2;
+        } else if (pos.x > maxX) {
+          pos.x = maxX;
+          if (vel.x > 0) vel.x *= -0.2;
         }
       }
     }
@@ -852,6 +1139,9 @@ export class TownWorld {
       { x: 96, z: 34, launchYaw: Math.PI },
       { x: -16, z: -96, launchYaw: -Math.PI * 0.5 },
       { x: 16, z: 96, launchYaw: Math.PI * 0.5 },
+      // Drift Field opposing stunt ramps
+      { x: 76, z: 96, launchYaw: -Math.PI * 0.5 },
+      { x: 116, z: 96, launchYaw: Math.PI * 0.5 },
     ];
 
     const plankMat = new THREE.MeshStandardMaterial({ color: 0xb67b3e, roughness: 0.75 });
@@ -916,7 +1206,7 @@ export class TownWorld {
     });
 
     for (let i = 0; i < 10; i++) {
-      const p = this.pickupPositions[i % this.pickupPositions.length];
+      const p = i === 0 ? this.teaShopPickupPos : this.pickupPositions[(i - 1) % this.pickupPositions.length];
       const group = new THREE.Group();
       group.position.set(p.x, 0, p.z);
 
@@ -1161,7 +1451,8 @@ export class TownWorld {
 
   update(dt: number, elapsedTime: number, playerPos: THREE.Vector3): void {
     // Animate tea pickups
-    for (const pk of this.pickups) {
+    for (let idx = 0; idx < this.pickups.length; idx++) {
+      const pk = this.pickups[idx];
       if (pk.active) {
         pk.group.rotation.y = elapsedTime * 2.1;
         pk.group.children[0].position.y = 0.85 + Math.sin(elapsedTime * 3.5) * 0.14;
@@ -1169,17 +1460,26 @@ export class TownWorld {
       } else {
         pk.respawnTimer -= dt;
         if (pk.respawnTimer <= 0) {
-          const candidates = this.pickupPositions.filter(
-            (cand) => cand.distanceToSquared(playerPos) > 25 * 25,
-          );
-          const chosen =
-            candidates[Math.floor(Math.random() * candidates.length)] ?? this.pickupPositions[0];
-          pk.pos.copy(chosen);
-          pk.group.position.set(chosen.x, 0, chosen.z);
+          if (idx === 0) {
+            pk.pos.copy(this.teaShopPickupPos);
+            pk.group.position.copy(this.teaShopPickupPos);
+          } else {
+            const candidates = this.pickupPositions.filter(
+              (cand) => cand.distanceToSquared(playerPos) > 25 * 25,
+            );
+            const chosen =
+              candidates[Math.floor(Math.random() * candidates.length)] ?? this.pickupPositions[0];
+            pk.pos.copy(chosen);
+            pk.group.position.set(chosen.x, 0, chosen.z);
+          }
           pk.active = true;
           pk.group.visible = true;
         }
       }
+    }
+    if (this.teaShopBeacon) {
+      const s = 1 + Math.sin(elapsedTime * 4) * 0.08;
+      this.teaShopBeacon.scale.set(s, s, 1);
     }
 
     // Update periodic Toll Gate arms (13s cycle)
@@ -1490,6 +1790,52 @@ export class TownWorld {
 
     const distStartSq = (start.x - fromX) ** 2 + (start.z - fromZ) ** 2;
     return distStartSq < 49 ? this.roadNodes[step] : start;
+  }
+
+  /** Ordered road-graph polyline from (fromX, fromZ) to (toX, toZ) for minimap navigation */
+  getRoadPathPoints(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+  ): { x: number; z: number }[] {
+    const start = this.findNearestRoadNode(fromX, fromZ);
+    const goal = this.findNearestRoadNode(toX, toZ);
+    const pts: { x: number; z: number }[] = [{ x: fromX, z: fromZ }];
+
+    if (start.id !== goal.id) {
+      const visited = new Set<number>([start.id]);
+      const parent = new Map<number, number>();
+      const queue: number[] = [start.id];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        if (curr === goal.id) break;
+        for (const next of this.roadNodes[curr].neighbors) {
+          if (!visited.has(next)) {
+            visited.add(next);
+            parent.set(next, curr);
+            queue.push(next);
+          }
+        }
+      }
+
+      if (parent.has(goal.id)) {
+        const chain: number[] = [goal.id];
+        let cur = goal.id;
+        while (parent.get(cur) !== undefined) {
+          cur = parent.get(cur)!;
+          chain.push(cur);
+          if (cur === start.id) break;
+        }
+        chain.reverse();
+        for (const id of chain) {
+          pts.push({ x: this.roadNodes[id].x, z: this.roadNodes[id].z });
+        }
+      }
+    }
+
+    pts.push({ x: toX, z: toZ });
+    return pts;
   }
 
   getMainAvenueSpawnPoints(): THREE.Vector3[] {
