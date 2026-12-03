@@ -490,17 +490,22 @@ body.platform-mobile .mobile-only-inline {
 }
 
 .popup-stack {
+  position: fixed;
+  top: 138px;
+  left: max(14px, env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
+  align-items: flex-start;
+  gap: 5px;
+  max-width: 280px;
+  pointer-events: none;
+  z-index: 16;
 }
 
 .popup-msg {
-  padding: 4px 12px;
+  padding: 3px 10px;
   font-family: var(--font-display);
-  font-size: 15px;
+  font-size: 13px;
   letter-spacing: 0.08em;
   border: 2px solid var(--ink);
   box-shadow: 3px 3px 0 var(--ink);
@@ -525,34 +530,35 @@ body.platform-mobile .mobile-only-inline {
 @keyframes popupSlide {
   0% {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateX(-18px);
   }
   15% {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
   }
   80% {
     opacity: 1;
+    transform: translateX(0);
   }
   100% {
     opacity: 0;
-    transform: translateY(-10px);
+    transform: translateX(-10px);
   }
 }
 
-/* Frameless Fighting-Game Drift Callout & Combo Counter */
+/* Left-Side Frameless Fighting-Game Drift Callout & Combo Counter */
 .drift-callout {
   position: fixed;
-  top: 29%;
-  left: 50%;
-  transform: translateX(-50%) rotate(-3deg);
+  top: 38%;
+  left: max(18px, env(safe-area-inset-left));
+  transform: rotate(-3deg);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  text-align: center;
+  align-items: flex-start;
+  text-align: left;
   pointer-events: none;
   z-index: 15;
-  transform-origin: center center;
+  transform-origin: left center;
 }
 
 .dc-combo {
@@ -569,9 +575,9 @@ body.platform-mobile .mobile-only-inline {
 
 .dc-rank {
   font-family: var(--font-display);
-  font-size: 36px;
+  font-size: 32px;
   line-height: 0.96;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   white-space: nowrap;
   color: var(--parchment);
   text-shadow: 3px 3px 0 var(--ink), -1px -1px 0 var(--ink);
@@ -579,7 +585,7 @@ body.platform-mobile .mobile-only-inline {
 
 .dc-pts {
   font-family: var(--font-display);
-  font-size: 28px;
+  font-size: 26px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--ochre);
@@ -592,23 +598,23 @@ body.platform-mobile .mobile-only-inline {
 }
 
 .drift-callout[data-tier='1'] .dc-rank {
-  font-size: 32px;
+  font-size: 28px;
   color: var(--parchment);
 }
 
 .drift-callout[data-tier='2'] .dc-rank {
-  font-size: 38px;
+  font-size: 34px;
   color: var(--ochre);
 }
 
 .drift-callout[data-tier='3'] .dc-rank {
-  font-size: 44px;
+  font-size: 40px;
   color: #f04838;
   text-shadow: 3px 3px 0 var(--ink), 5px 5px 0 var(--ochre), -1px -1px 0 var(--ink);
 }
 
 .drift-callout[data-tier='4'] .dc-rank {
-  font-size: 48px;
+  font-size: 44px;
   color: #ffd166;
   text-shadow: 3px 3px 0 var(--vermilion), 6px 6px 0 var(--ink), -1px -1px 0 var(--ink);
 }
@@ -622,49 +628,49 @@ body.platform-mobile .mobile-only-inline {
 }
 
 .drift-callout.is-cashin[data-tier='1'] .dc-rank {
-  font-size: 40px;
+  font-size: 34px;
 }
 .drift-callout.is-cashin[data-tier='2'] .dc-rank {
-  font-size: 46px;
+  font-size: 40px;
 }
 .drift-callout.is-cashin[data-tier='3'] .dc-rank {
-  font-size: 54px;
+  font-size: 46px;
 }
 .drift-callout.is-cashin[data-tier='4'] .dc-rank {
-  font-size: 60px;
+  font-size: 52px;
 }
 .drift-callout.is-cashin .dc-pts {
-  font-size: 34px;
+  font-size: 32px;
 }
 
 @keyframes driftRankPop {
   0% {
-    transform: translateX(-50%) rotate(-5deg) scale(0.76);
+    transform: translateX(-16px) rotate(-5deg) scale(0.76);
   }
   55% {
-    transform: translateX(-50%) rotate(-2deg) scale(1.14);
+    transform: translateX(0) rotate(-2deg) scale(1.12);
   }
   100% {
-    transform: translateX(-50%) rotate(-3deg) scale(1);
+    transform: translateX(0) rotate(-3deg) scale(1);
   }
 }
 
 @keyframes driftCashSlam {
   0% {
     opacity: 0;
-    transform: translateX(-50%) rotate(-6deg) scale(1.42);
+    transform: translateX(-22px) rotate(-6deg) scale(1.36);
   }
   18% {
     opacity: 1;
-    transform: translateX(-50%) rotate(-2.5deg) scale(1.04);
+    transform: translateX(0) rotate(-2.5deg) scale(1.04);
   }
   72% {
     opacity: 1;
-    transform: translateX(-50%) rotate(-3deg) scale(1);
+    transform: translateX(0) rotate(-3deg) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateX(-50%) translateY(-18px) rotate(-3deg) scale(0.95);
+    transform: translateX(-12px) translateY(-16px) rotate(-3deg) scale(0.95);
   }
 }
 
@@ -2105,31 +2111,54 @@ body.platform-mobile .hud-interact-btn.can-interact {
     height: 72px;
   }
 
+  .popup-stack {
+    top: 198px;
+    left: 10px;
+    max-width: 210px;
+  }
+  .popup-msg {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
+
   .drift-callout {
-    top: 30%;
-    max-width: 92vw;
+    top: 39%;
+    left: 12px;
+    max-width: 68vw;
   }
   .drift-callout .dc-rank {
-    font-size: 26px !important;
+    font-size: 22px !important;
   }
   .drift-callout.is-cashin[data-tier='3'] .dc-rank,
   .drift-callout.is-cashin[data-tier='4'] .dc-rank {
-    font-size: 34px !important;
+    font-size: 30px !important;
   }
   .drift-callout .dc-pts {
-    font-size: 22px !important;
+    font-size: 20px !important;
   }
 }
 
 @media (max-height: 500px) {
+  .popup-stack {
+    top: 100px;
+    left: 10px;
+    max-width: 220px;
+  }
+  .popup-msg {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
+
   .drift-callout {
-    top: 29%;
+    top: 44%;
+    left: 12px;
+    max-width: 45vw;
   }
   .drift-callout .dc-rank {
-    font-size: 24px !important;
+    font-size: 22px !important;
   }
   .drift-callout .dc-pts {
-    font-size: 20px !important;
+    font-size: 18px !important;
   }
   .hud-top-center {
     top: 4px;

@@ -378,11 +378,12 @@ export class UIManager {
             <span class="busted-title">BEING BUSTED!</span>
             <div class="busted-track"><div class="busted-fill" id="busted-bar"></div></div>
           </div>
-
-          <div class="popup-stack" id="popup-stack"></div>
         </div>
 
-        <!-- Frameless Fighting-Game Drift Callout & Combo Counter -->
+        <!-- Left-Side Event Feed (clear of forward center road) -->
+        <div class="popup-stack" id="popup-stack"></div>
+
+        <!-- Left-Side Fighting-Game Drift Callout & Combo Counter -->
         <div class="drift-callout hidden" id="drift-callout" data-tier="0">
           <div class="dc-combo hidden" id="dc-combo">2× COMBO</div>
           <div class="dc-rank hidden" id="dc-rank">NICE DRIFT!</div>
