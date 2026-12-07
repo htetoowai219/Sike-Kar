@@ -382,7 +382,7 @@ class SikeKarGame {
       state: this.state,
       sessionMode: this.sessionMode,
       mpRoomCode: this.mp.getRoom()?.code ?? null,
-      mpRivalsCount: this.remotePlayers.getRadarMarkers().length,
+      mpRivalsCount: this.remotePlayers.getRivalCount(),
       fps: Math.round(this.fps),
       mode: this.settings.selectedMode,
       survivalDuration: this.settings.survivalDuration,
@@ -458,12 +458,20 @@ class SikeKarGame {
   }
 
   private bindInputListeners(): void {
-    window.addEventListener('resize', () => {
+    const syncViewportSize = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       this.chaseCam.camera.aspect = w / h;
       this.chaseCam.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+    };
+
+    let orientationSyncTimer: number | undefined;
+    window.addEventListener('resize', syncViewportSize);
+    window.addEventListener('orientationchange', () => {
+      syncViewportSize();
+      window.clearTimeout(orientationSyncTimer);
+      orientationSyncTimer = window.setTimeout(syncViewportSize, 120);
     });
 
     window.addEventListener('keydown', (e) => {
@@ -479,11 +487,13 @@ class SikeKarGame {
       if (code === 'Escape' || code === 'KeyP') {
         if (this.state === 'playing') {
           this.pauseGame();
-        } else if (this.state === 'paused') {
+        } else if (this.state === 'paused' && !this.ui.isMobileGateOpen()) {
           this.resumeGame();
         }
       } else if (code === 'KeyM') {
         this.toggleMute();
+      } else if (this.ui.isMobileGateOpen()) {
+        return;
       } else if (code === 'KeyB' && this.state === 'playing') {
         this.bellQueued = true;
       } else if (code === 'KeyE' && this.state === 'playing') {
@@ -1201,7 +1211,7 @@ class SikeKarGame {
   }
 
   private resumeGame(): void {
-    if (this.state !== 'paused') return;
+    if (this.state !== 'paused' || this.ui.isMobileGateOpen()) return;
     this.state = 'playing';
     this.lastTimestamp = performance.now();
     this.ui.setGameState('playing');
@@ -1388,11 +1398,12 @@ class SikeKarGame {
 
     const isMp = this.sessionMode === 'multiplayer';
     const mpOverlayOpen = isMp && (this.state === 'paused' || this.state === 'settings');
+    const inputSuppressed = mpOverlayOpen || this.ui.isMobileGateOpen();
     const timeScale = isMp ? 1 : this.fx.getTimeScale();
     const dt = rawDt * timeScale;
     this.elapsedTime += dt;
 
-    const rawInput = mpOverlayOpen
+    const rawInput = inputSuppressed
       ? {
           throttle: 0,
           brake: 0,
@@ -1744,6 +1755,7 @@ class SikeKarGame {
     }
 
     const rivals = isMp ? this.remotePlayers.getRadarMarkers() : [];
+    const totalRiders = isMp ? this.remotePlayers.getRivalCount() + 1 : 1;
     const activeRadarTargets = this.objectives.getActiveRadarTargets();
     this.ui.updateLiveWidgets(
       this.player.speed,
@@ -1757,6 +1769,7 @@ class SikeKarGame {
       this.police.units,
       activeRadarTargets,
       rivals,
+      totalRiders,
     );
 
     this.renderer.render(this.scene, this.chaseCam.camera);

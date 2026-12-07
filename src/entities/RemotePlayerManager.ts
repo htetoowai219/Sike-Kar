@@ -279,7 +279,8 @@ export class RemotePlayerManager {
 
       if (invisible !== rival.invisible) {
         rival.invisible = invisible;
-        rival.mesh.setStealthVisual(invisible);
+        rival.mesh.root.visible = !invisible;
+        rival.mesh.setStealthVisual(false);
       }
       rival.respawning = respawning;
       rival.protected = spawnProtected;
@@ -307,20 +308,26 @@ export class RemotePlayerManager {
     return out;
   }
 
+  getRivalCount(): number {
+    return this.rivals.size;
+  }
+
   getRivalPosition(id: string): THREE.Vector3 | null {
-    return this.rivals.get(id)?.pos ?? null;
+    const rival = this.rivals.get(id);
+    if (!rival || rival.invisible) return null;
+    return rival.pos;
   }
 
   getRadarMarkers(): RivalRadarMarker[] {
     const out: RivalRadarMarker[] = [];
     for (const rival of this.rivals.values()) {
+      if (rival.invisible) continue;
       out.push({
         id: rival.id,
         x: rival.pos.x,
         z: rival.pos.z,
         yaw: rival.yaw,
         colorCss: rival.colorCss,
-        invisible: rival.invisible,
       });
     }
     return out;
@@ -334,6 +341,7 @@ export class RemotePlayerManager {
   ): RemoteNameplateData[] {
     const plates: RemoteNameplateData[] = [];
     for (const rival of this.rivals.values()) {
+      if (rival.invisible) continue;
       const dist = Math.hypot(rival.pos.x - localPos.x, rival.pos.z - localPos.z);
       if (dist > NAMEPLATE_MAX_DIST) continue;
 

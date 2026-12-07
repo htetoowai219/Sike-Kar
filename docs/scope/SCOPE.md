@@ -23,6 +23,7 @@ Out of scope for the current roadmap so phases stay focused:
 | 02 | Hosted Room Lobby & Synced Driving | Verified | [02-hosted-room-lobby-and-synced-driving.md](plans/02-hosted-room-lobby-and-synced-driving.md) |
 | 03 | Shared Fares, Respawn Loop & Match Win | Verified | [03-shared-fares-respawn-loop-and-match-win.md](plans/03-shared-fares-respawn-loop-and-match-win.md) |
 | 04 | Synced Police & PvP Sabotage | Verified | [04-synced-police-and-pvp-sabotage.md](plans/04-synced-police-and-pvp-sabotage.md) |
+| 05 | True Opponent Invisibility & Mobile Landscape Prompt | Verified | [05-true-opponent-invisibility-and-mobile-landscape-prompt.md](plans/05-true-opponent-invisibility-and-mobile-landscape-prompt.md) |
 
 ---
 
@@ -78,3 +79,14 @@ Synchronize patrolling and chasing police cruisers across the room, enable playe
   - [x] Sync cruiser rendering, rival collisions, EMP/puncture slows, items/skills FX, and dispatch/heat/busted HUD across client modules
 - [x] Verify phase: `/check verify Synced Police & PvP Sabotage`
 Plan: [04-synced-police-and-pvp-sabotage.md](plans/04-synced-police-and-pvp-sabotage.md) · Code: `src/shared/townGeometry.ts`, `src/shared/protocol.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/world/TownWorld.ts`, `src/entities/PoliceManager.ts`, `src/entities/RemotePlayerManager.ts`, `src/physics/SikeKarController.ts`, `src/gameplay/ItemManager.ts`, `src/skills/SkillManager.ts`, `src/net/MultiplayerClient.ts`, `src/audio/SoundEngine.ts`, `src/main.ts`
+
+### 05. True Opponent Invisibility & Mobile Landscape Prompt · Verified
+Ensure players using the Invisibility skill are completely hidden from rival clients (3D vehicle, nameplate, and minimap/radar markers) while preserving local ghosted stealth feedback, and show a mobile entry overlay on page load that prompts for fullscreen and enforces landscape rotation.
+**Done when:** Activating Invisibility in multiplayer hides that player's Sike-Kar, nameplate, and minimap/radar marker from all opponents until stealth ends (while the invisible player still sees their own ghosted car), and opening the site on mobile prompts for fullscreen (optional) and blocks gameplay/menus in portrait until the device is rotated to landscape.
+- [x] Architect plan: `/architect True Opponent Invisibility & Mobile Landscape Prompt`
+- [x] Build phase: `/develop True Opponent Invisibility & Mobile Landscape Prompt`
+  - [x] Hide invisible opponent 3D meshes, nameplates, radar markers, and hit-leak VFX in `RemotePlayerManager` & `UIManager`
+  - [x] Build `#mobile-landscape-gate` and `#mobile-fullscreen-prompt` overlays & responsive styling in `UIManager` & `style.css`
+  - [x] Wire orientation/fullscreen listeners, one-tap lock helper, and Solo portrait auto-pause across `UIManager` & `main.ts`
+- [x] Verify phase: `/check verify True Opponent Invisibility & Mobile Landscape Prompt`
+Plan: [05-true-opponent-invisibility-and-mobile-landscape-prompt.md](plans/05-true-opponent-invisibility-and-mobile-landscape-prompt.md) · Code: `src/entities/RemotePlayerManager.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`

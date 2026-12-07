@@ -2746,3 +2746,90 @@ body.mp-session .popup-stack {
   min-width: 68px;
   text-align: right;
 }
+
+/* ============================================================
+   MOBILE LANDSCAPE GATE & OPENING FULLSCREEN PROMPT
+   ============================================================ */
+.mobile-fs-overlay {
+  z-index: 80;
+  background-color: rgba(9, 7, 6, 0.84);
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+}
+
+.mobile-gate-overlay {
+  z-index: 90;
+  background-color: rgba(9, 7, 6, 0.95);
+  padding:
+    max(18px, env(safe-area-inset-top))
+    max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom))
+    max(18px, env(safe-area-inset-left));
+}
+
+.mobile-prompt-shell {
+  width: min(400px, 100%);
+  gap: 12px;
+  border-color: var(--ochre);
+}
+
+.mobile-prompt-copy {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--parchment);
+  max-width: 31ch;
+}
+
+.mobile-gate-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ash);
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  max-width: 34ch;
+}
+
+.mobile-rotate-graphic {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.mobile-rotate-graphic svg {
+  animation: rotatePhoneHint 2.1s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.rotate-phone-outline {
+  fill: var(--teak);
+  stroke: var(--parchment);
+  stroke-width: 2.8;
+}
+
+.rotate-phone-dot {
+  fill: var(--ochre);
+}
+
+.rotate-arrow {
+  fill: var(--ochre);
+}
+
+@keyframes rotatePhoneHint {
+  0%,
+  18% {
+    transform: rotate(0deg);
+  }
+  52%,
+  78% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}

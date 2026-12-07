@@ -224,10 +224,22 @@ export class UIManager {
   private readonly goRetryBtn: HTMLButtonElement;
   private readonly goHomeBtn: HTMLButtonElement;
 
+  // Mobile landscape gate & fullscreen prompt refs
+  private readonly mobileFullscreenPromptEl: HTMLElement;
+  private readonly mobileFsEnterBtn: HTMLButtonElement;
+  private readonly mobileFsDismissBtn: HTMLButtonElement;
+  private readonly mobileLandscapeGateEl: HTMLElement;
+  private readonly mobileGateFsBtn: HTMLButtonElement;
+  private readonly mobileGateFallbackNoteEl: HTMLElement;
+
   private currentSettings: GameSettings | null = null;
   private currentState: GameState = 'landing';
   private sessionMode: SessionMode = 'solo';
   private mpFareTarget: FareTarget = 5;
+  private mobileGateOpen = false;
+  private fullscreenPromptDismissed = false;
+  private mobileGateFallbackTimer: number | undefined;
+  private orientationPromptTimer: number | undefined;
   private copyResetTimer: number | undefined;
   private displayedScore = 0;
   private targetScore = 0;
@@ -353,6 +365,13 @@ export class UIManager {
     this.goMpStandingsEl = this.q('#go-mp-standings');
     this.goRetryBtn = this.q('#btn-go-retry') as HTMLButtonElement;
     this.goHomeBtn = this.q('#btn-go-home') as HTMLButtonElement;
+
+    this.mobileFullscreenPromptEl = this.q('#mobile-fullscreen-prompt');
+    this.mobileFsEnterBtn = this.q('#btn-mobile-fs-enter') as HTMLButtonElement;
+    this.mobileFsDismissBtn = this.q('#btn-mobile-fs-dismiss') as HTMLButtonElement;
+    this.mobileLandscapeGateEl = this.q('#mobile-landscape-gate');
+    this.mobileGateFsBtn = this.q('#btn-mobile-gate-fs') as HTMLButtonElement;
+    this.mobileGateFallbackNoteEl = this.q('#mlg-fallback-note');
 
     this.collectChoiceButtons();
     this.bindUIEvents();
@@ -933,6 +952,62 @@ export class UIManager {
           </div>
         </div>
       </section>
+
+      <!-- Mobile Landscape Gate (Portrait blocker when platformMode === 'mobile') -->
+      <section
+        class="overlay-screen mobile-gate-overlay hidden"
+        id="mobile-landscape-gate"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mlg-title"
+      >
+        <div class="ticket-shell compact-shell mobile-prompt-shell">
+          <div class="mobile-rotate-graphic" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="60" height="60">
+              <rect class="rotate-phone-outline" x="18" y="8" width="28" height="48" rx="4" />
+              <circle class="rotate-phone-dot" cx="32" cy="50" r="2.2" />
+              <path
+                class="rotate-arrow"
+                d="M11 26c-3 6-2 14 4 19l-3 3 9 1-1-9-3 3c-4-3.5-5-9.5-2.5-14.5z"
+              />
+            </svg>
+          </div>
+          <span class="ticket-kicker">LANDSCAPE REQUIRED</span>
+          <h2 class="shell-title" id="mlg-title">ROTATE TO LANDSCAPE</h2>
+          <p class="mobile-prompt-copy" id="mlg-copy">
+            Turn your phone sideways for full steering room, crisp radar view, and smooth drifting.
+          </p>
+          <button type="button" class="t-btn t-btn-primary" id="btn-mobile-gate-fs">
+            ENTER FULLSCREEN &amp; ROTATE
+          </button>
+          <p class="mobile-gate-note hidden" id="mlg-fallback-note">
+            Turn your phone sideways — if rotation does not switch automatically, unlock Portrait Orientation Lock in your device settings.
+          </p>
+        </div>
+      </section>
+
+      <!-- Mobile Fullscreen Prompt (Dismissible once per page load in landscape) -->
+      <section
+        class="overlay-screen mobile-fs-overlay hidden"
+        id="mobile-fullscreen-prompt"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mfs-title"
+      >
+        <div class="ticket-shell compact-shell mobile-prompt-shell">
+          <span class="ticket-kicker">BETTER IN FULLSCREEN</span>
+          <h2 class="shell-title" id="mfs-title">PLAY FULLSCREEN</h2>
+          <p class="mobile-prompt-copy">
+            Hide browser bars for a wider street view and cleaner thumb controls while drifting.
+          </p>
+          <div class="ticket-actions">
+            <button type="button" class="t-btn t-btn-primary" id="btn-mobile-fs-enter">
+              PLAY IN FULLSCREEN
+            </button>
+            <button type="button" class="t-btn" id="btn-mobile-fs-dismiss">NOT NOW</button>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -1123,17 +1198,58 @@ export class UIManager {
     this.hudInteractBtn.addEventListener('click', () => this.actions.onInteract());
 
     this.hudFullscreenBtn.addEventListener('click', () => {
-      if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.().catch(() => {
-          // Ignore if blocked
-        });
+      if (!this.isFullscreenActive()) {
+        void this.enterFullscreenAndLandscape();
       } else {
-        document.exitFullscreen?.().catch(() => {
-          // Ignore
-        });
+        const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+        if (typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => {
+            // Ignore
+          });
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          Promise.resolve(doc.webkitExitFullscreen()).catch(() => {
+            // Ignore
+          });
+        }
       }
     });
-    document.addEventListener('fullscreenchange', () => this.syncFullscreenButton());
+
+    this.mobileGateFsBtn.addEventListener('click', () => {
+      window.clearTimeout(this.mobileGateFallbackTimer);
+      void this.enterFullscreenAndLandscape().then(() => {
+        if (!this.mobileGateOpen) return;
+        this.mobileGateFallbackTimer = window.setTimeout(() => {
+          if (this.mobileGateOpen) {
+            this.mobileGateFallbackNoteEl.classList.remove('hidden');
+          }
+        }, 120);
+      });
+    });
+
+    this.mobileFsEnterBtn.addEventListener('click', () => {
+      this.fullscreenPromptDismissed = true;
+      void this.enterFullscreenAndLandscape();
+    });
+
+    this.mobileFsDismissBtn.addEventListener('click', () => {
+      this.fullscreenPromptDismissed = true;
+      this.evaluateMobilePrompts();
+    });
+
+    const onFullscreenChanged = () => {
+      this.syncFullscreenButton();
+      this.evaluateMobilePrompts();
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChanged);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChanged);
+
+    const onViewportChanged = () => this.evaluateMobilePrompts();
+    window.addEventListener('resize', onViewportChanged);
+    window.addEventListener('orientationchange', () => {
+      onViewportChanged();
+      window.clearTimeout(this.orientationPromptTimer);
+      this.orientationPromptTimer = window.setTimeout(onViewportChanged, 120);
+    });
 
     // Rearview hold
     const setRear = (active: boolean) => {
@@ -1167,8 +1283,138 @@ export class UIManager {
   }
 
   private syncFullscreenButton(): void {
-    const isFs = Boolean(document.fullscreenElement);
+    const isFs = this.isFullscreenActive();
     this.hudFullscreenBtn.innerHTML = isFs ? SVG_EXIT_FULLSCREEN : SVG_FULLSCREEN;
+  }
+
+  private supportsFullscreen(): boolean {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    return (
+      typeof docEl.requestFullscreen === 'function' ||
+      typeof docEl.webkitRequestFullscreen === 'function'
+    );
+  }
+
+  private supportsOrientationLock(): boolean {
+    const orient = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+    };
+    return typeof orient?.lock === 'function';
+  }
+
+  private isFullscreenActive(): boolean {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+  }
+
+  private syncTouchVisibility(): void {
+    const isMobile = this.currentSettings?.platformMode === 'mobile';
+    this.touchController.setVisible(
+      this.currentState === 'playing' && isMobile && !this.mobileGateOpen,
+    );
+  }
+
+  /** Attempt browser fullscreen followed by landscape orientation lock inside a user gesture. */
+  private async enterFullscreenAndLandscape(): Promise<boolean> {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (!this.isFullscreenActive()) {
+        if (typeof docEl.requestFullscreen === 'function') {
+          await docEl.requestFullscreen();
+        } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+          await Promise.resolve(docEl.webkitRequestFullscreen());
+        }
+      }
+    } catch {
+      // Ignore fullscreen rejection if blocked by platform/browser policy
+    }
+
+    try {
+      const orient = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: string) => Promise<void>;
+      };
+      if (typeof orient?.lock === 'function') {
+        await orient.lock('landscape');
+      }
+    } catch {
+      // Ignore orientation lock failures on unsupported/locked devices
+    }
+
+    this.syncFullscreenButton();
+    this.evaluateMobilePrompts();
+    return this.isFullscreenActive() && window.innerWidth >= window.innerHeight;
+  }
+
+  /** Re-evaluate portrait landscape gate and opening fullscreen prompt for mobile mode. */
+  evaluateMobilePrompts(): void {
+    const isMobile = this.currentSettings?.platformMode === 'mobile';
+    const isPortrait = window.innerHeight > window.innerWidth;
+    const nextGateOpen = isMobile && isPortrait;
+    const wasGateOpen = this.mobileGateOpen;
+    const wasFsPromptOpen = !this.mobileFullscreenPromptEl.classList.contains('hidden');
+    this.mobileGateOpen = nextGateOpen;
+
+    this.mobileLandscapeGateEl.classList.toggle('hidden', !nextGateOpen);
+
+    if (nextGateOpen) {
+      const canAttemptAuto = this.supportsFullscreen() || this.supportsOrientationLock();
+      this.mobileGateFsBtn.classList.toggle('hidden', !canAttemptAuto);
+      if (!canAttemptAuto) {
+        this.mobileGateFallbackNoteEl.classList.remove('hidden');
+      } else if (!wasGateOpen) {
+        this.mobileGateFallbackNoteEl.classList.add('hidden');
+      }
+    } else {
+      window.clearTimeout(this.mobileGateFallbackTimer);
+      this.mobileGateFallbackNoteEl.classList.add('hidden');
+    }
+
+    if (this.isFullscreenActive()) {
+      this.fullscreenPromptDismissed = true;
+    }
+
+    const canShowOpeningPrompt =
+      this.currentState !== 'playing' &&
+      this.currentState !== 'paused' &&
+      this.currentState !== 'gameover';
+    const showFullscreenPrompt =
+      isMobile &&
+      !nextGateOpen &&
+      canShowOpeningPrompt &&
+      !this.isFullscreenActive() &&
+      !this.fullscreenPromptDismissed &&
+      this.supportsFullscreen();
+    this.mobileFullscreenPromptEl.classList.toggle('hidden', !showFullscreenPrompt);
+
+    if ((nextGateOpen && !wasGateOpen) || (showFullscreenPrompt && !wasFsPromptOpen)) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        !active.closest('#mobile-landscape-gate, #mobile-fullscreen-prompt')
+      ) {
+        active.blur();
+      }
+    }
+
+    this.syncTouchVisibility();
+
+    // Auto-pause Solo runs when rotating back to portrait; keep MP world live underneath
+    if (
+      nextGateOpen &&
+      !wasGateOpen &&
+      this.currentState === 'playing' &&
+      this.sessionMode === 'solo'
+    ) {
+      this.actions.onPauseGame();
+    }
+  }
+
+  isMobileGateOpen(): boolean {
+    return this.mobileGateOpen;
   }
 
   private subscribeBus(): void {
@@ -1459,7 +1705,7 @@ export class UIManager {
     }
 
     this.touchController.setScheme(s.mobileControlScheme);
-    this.touchController.setVisible(this.currentState === 'playing' && isMobile);
+    this.evaluateMobilePrompts();
   }
 
   setSessionMode(mode: SessionMode, fareTarget?: FareTarget): void {
@@ -1730,6 +1976,9 @@ export class UIManager {
   }
 
   getTouchInput(): TouchInputSnapshot {
+    if (this.mobileGateOpen) {
+      return { throttle: 0, brake: 0, steer: 0, drift: false, lookBack: false };
+    }
     return this.touchController.sample();
   }
 
@@ -1756,8 +2005,7 @@ export class UIManager {
     this.mpNameplateLayerEl.classList.toggle('hidden', !inRun || this.sessionMode !== 'multiplayer');
     this.floatingLayerEl.classList.toggle('hidden', !inRun);
 
-    const isMobile = this.currentSettings?.platformMode === 'mobile';
-    this.touchController.setVisible(state === 'playing' && isMobile);
+    this.evaluateMobilePrompts();
 
     if (state !== 'playing') {
       this.rearViewBtn.classList.remove('active');
@@ -1963,6 +2211,7 @@ export class UIManager {
     cops: PoliceUnit[],
     activeObjective: RadarObjectiveMarker | RadarObjectiveMarker[] | null,
     rivals: RivalRadarMarker[] = [],
+    totalRiders?: number,
   ): void {
     this.displayedScore += (this.targetScore - this.displayedScore) * 0.22;
     this.scoreValEl.textContent = Math.round(this.displayedScore).toLocaleString();
@@ -1982,10 +2231,11 @@ export class UIManager {
     this.speedNumEl.textContent = String(kmh);
 
     const leanDeg = Math.round((rollAngle * 180) / Math.PI);
+    const riderCount = totalRiders ?? rivals.length + 1;
     this.balanceSubEl.textContent = hasPassenger
       ? `PASSENGER ON BOARD (${leanDeg >= 0 ? '+' : ''}${leanDeg}°)`
       : this.sessionMode === 'multiplayer'
-        ? `FIRST TO ${this.mpFareTarget} FARES (${rivals.length + 1} RIDERS)`
+        ? `FIRST TO ${this.mpFareTarget} FARES (${riderCount} ${riderCount === 1 ? 'RIDER' : 'RIDERS'})`
         : 'EMPTY SIDECAR';
 
     const objectiveList = Array.isArray(activeObjective)
@@ -2252,7 +2502,6 @@ export class UIManager {
       const [rx, ry] = toRadar(rival.x, rival.z);
       if (Math.hypot(rx - half, ry - half) > radius - 3) continue;
       ctx.save();
-      ctx.globalAlpha = rival.invisible ? 0.35 : 1;
       ctx.translate(rx, ry);
       ctx.rotate(playerYaw - rival.yaw);
       ctx.fillStyle = rival.colorCss;
@@ -2281,7 +2530,6 @@ export class UIManager {
         const mx = half + Math.cos(ang) * (radius - 3);
         const my = half + Math.sin(ang) * (radius - 3);
         ctx.save();
-        ctx.globalAlpha = rival.invisible ? 0.4 : 1;
         ctx.fillStyle = rival.colorCss;
         ctx.strokeStyle = '#090706';
         ctx.lineWidth = 1.5;

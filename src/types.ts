@@ -19,7 +19,6 @@ export interface RivalRadarMarker {
   z: number;
   yaw: number;
   colorCss: string;
-  invisible: boolean;
 }
 
 export interface RadarObjectiveMarker {
