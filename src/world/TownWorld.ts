@@ -1,5 +1,17 @@
 import * as THREE from 'three';
 import { AABB, RoadNode, WORLD_HALF_SIZE, normalizeAngle } from '../types';
+import {
+  AVENUE_COORDS as SHARED_AVENUE_COORDS,
+  AVENUE_HALF_WIDTH as SHARED_AVENUE_HALF_WIDTH,
+  TOWN_BLOCK_SPANS,
+  enforceTownFlyoverGuardrails,
+  findNearestTownRoadNode,
+  generateTownRoadNodes,
+  getNextTownRoadWaypoint,
+  getTownSurfaceHeight,
+  hasTownLineOfSight,
+  resolveTownCircleCollision,
+} from '../shared/townGeometry';
 
 export interface KnockableProp {
   mesh: THREE.Object3D;
@@ -94,9 +106,8 @@ export interface CollisionResult {
   normalZ: number;
 }
 
-export const AVENUE_COORDS = [-144, -96, -48, 0, 48, 96, 144];
-const AVENUE_HALF_WIDTH = 7.0;
-const PAGODA_COLLISION_RADIUS = 14.2;
+export const AVENUE_COORDS = [...SHARED_AVENUE_COORDS];
+const AVENUE_HALF_WIDTH = SHARED_AVENUE_HALF_WIDTH;
 
 function createAsphaltTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -354,16 +365,7 @@ export class TownWorld {
         }),
     );
 
-    const spans: [number, number][] = [
-      [-210, -151],
-      [-137, -103],
-      [-89, -55],
-      [-41, -7],
-      [7, 41],
-      [55, 89],
-      [103, 137],
-      [151, 210],
-    ];
+    const spans = TOWN_BLOCK_SPANS;
 
     let colorIdx = 0;
 
@@ -696,38 +698,12 @@ export class TownWorld {
     this.group.add(southRamp);
   }
 
-  private flyoverSurfaceAtZ(z: number): number {
-    const az = Math.abs(z);
-    if (az <= 16) return 4.6;
-    if (az <= 44) return 4.6 * ((44 - az) / 28);
-    return 0;
-  }
-
   getSurfaceHeight(x: number, z: number, currentY: number): number {
-    if (x >= -52.6 && x <= -43.4 && Math.abs(z) <= 44) {
-      const bridgeY = this.flyoverSurfaceAtZ(z);
-      if (currentY >= bridgeY - 1.35) {
-        return bridgeY;
-      }
-    }
-    return 0;
+    return getTownSurfaceHeight(x, z, currentY);
   }
 
   enforceFlyoverGuardrails(pos: THREE.Vector3, vel: THREE.Vector3, radius: number): void {
-    if (pos.x >= -53.5 && pos.x <= -42.5 && Math.abs(pos.z) <= 43) {
-      const bridgeY = this.flyoverSurfaceAtZ(pos.z);
-      if (pos.y > 0.7 && pos.y < bridgeY + 1.0 && Math.abs(pos.y - bridgeY) < 1.5) {
-        const minX = -52.2 + radius;
-        const maxX = -43.8 - radius;
-        if (pos.x < minX) {
-          pos.x = minX;
-          if (vel.x < 0) vel.x *= -0.2;
-        } else if (pos.x > maxX) {
-          pos.x = maxX;
-          if (vel.x > 0) vel.x *= -0.2;
-        }
-      }
-    }
+    enforceTownFlyoverGuardrails(pos, vel, radius);
   }
 
   private addShophouseCluster(
@@ -875,73 +851,8 @@ export class TownWorld {
   }
 
   private buildRoadGraph(): void {
-    const indexMap = new Map<string, number>();
-    const addNode = (x: number, z: number): number => {
-      const key = `${x},${z}`;
-      const existing = indexMap.get(key);
-      if (existing !== undefined) return existing;
-      const id = this.roadNodes.length;
-      this.roadNodes.push({ id, x, z, neighbors: [] });
-      indexMap.set(key, id);
-      return id;
-    };
-
-    const connect = (a: number, b: number): void => {
-      if (!this.roadNodes[a].neighbors.includes(b)) this.roadNodes[a].neighbors.push(b);
-      if (!this.roadNodes[b].neighbors.includes(a)) this.roadNodes[b].neighbors.push(a);
-    };
-
-    for (const x of AVENUE_COORDS) {
-      for (const z of AVENUE_COORDS) {
-        if (x === 0 && z === 0) continue;
-        addNode(x, z);
-      }
-    }
-
-    const rN = addNode(0, -22);
-    const rE = addNode(22, 0);
-    const rS = addNode(0, 22);
-    const rW = addNode(-22, 0);
-    const rNE = addNode(16, -16);
-    const rSE = addNode(16, 16);
-    const rSW = addNode(-16, 16);
-    const rNW = addNode(-16, -16);
-
-    connect(rN, rNE);
-    connect(rNE, rE);
-    connect(rE, rSE);
-    connect(rSE, rS);
-    connect(rS, rSW);
-    connect(rSW, rW);
-    connect(rW, rNW);
-    connect(rNW, rN);
-
-    for (let i = 0; i < AVENUE_COORDS.length; i++) {
-      for (let j = 0; j < AVENUE_COORDS.length; j++) {
-        const x = AVENUE_COORDS[i];
-        const z = AVENUE_COORDS[j];
-        if (x === 0 && z === 0) continue;
-        const id = indexMap.get(`${x},${z}`)!;
-
-        if (i + 1 < AVENUE_COORDS.length) {
-          const nx = AVENUE_COORDS[i + 1];
-          if (!(nx === 0 && z === 0)) {
-            connect(id, indexMap.get(`${nx},${z}`)!);
-          }
-        }
-        if (j + 1 < AVENUE_COORDS.length) {
-          const nz = AVENUE_COORDS[j + 1];
-          if (!(x === 0 && nz === 0)) {
-            connect(id, indexMap.get(`${x},${nz}`)!);
-          }
-        }
-      }
-    }
-
-    connect(indexMap.get('0,-48')!, rN);
-    connect(indexMap.get('48,0')!, rE);
-    connect(indexMap.get('0,48')!, rS);
-    connect(indexMap.get('-48,0')!, rW);
+    this.roadNodes.length = 0;
+    this.roadNodes.push(...generateTownRoadNodes());
   }
 
   private buildKnockableProps(): void {
@@ -1314,7 +1225,7 @@ export class TownWorld {
     this.setExtractionActive(false);
   }
 
-  spawnTarPuddle(x: number, z: number): void {
+  spawnTarPuddle(x: number, z: number, ownerGraceSec = 0.65): void {
     if (this.tarPuddles.length >= 65) {
       const oldest = this.tarPuddles.shift()!;
       this.group.remove(oldest.mesh);
@@ -1330,7 +1241,7 @@ export class TownWorld {
       radius: 2.65,
       life: 14.0,
       maxLife: 14.0,
-      ownerGraceTimer: 0.65,
+      ownerGraceTimer: ownerGraceSec,
     });
   }
 
@@ -1581,236 +1492,19 @@ export class TownWorld {
   }
 
   resolveCircleCollision(pos: THREE.Vector3, vel: THREE.Vector3, radius: number): CollisionResult {
-    let collided = false;
-    let maxImpact = 0;
-    let outNX = 0;
-    let outNZ = 0;
-
-    const limit = WORLD_HALF_SIZE - radius;
-    if (pos.x < -limit) {
-      pos.x = -limit;
-      if (vel.x < 0) {
-        maxImpact = Math.max(maxImpact, -vel.x);
-        vel.x *= -0.25;
-      }
-      collided = true;
-      outNX = 1;
-    } else if (pos.x > limit) {
-      pos.x = limit;
-      if (vel.x > 0) {
-        maxImpact = Math.max(maxImpact, vel.x);
-        vel.x *= -0.25;
-      }
-      collided = true;
-      outNX = -1;
-    }
-    if (pos.z < -limit) {
-      pos.z = -limit;
-      if (vel.z < 0) {
-        maxImpact = Math.max(maxImpact, -vel.z);
-        vel.z *= -0.25;
-      }
-      collided = true;
-      outNZ = 1;
-    } else if (pos.z > limit) {
-      pos.z = limit;
-      if (vel.z > 0) {
-        maxImpact = Math.max(maxImpact, vel.z);
-        vel.z *= -0.25;
-      }
-      collided = true;
-      outNZ = -1;
-    }
-
-    const pagMinDist = PAGODA_COLLISION_RADIUS + radius;
-    const pdSq = pos.x * pos.x + pos.z * pos.z;
-    if (pdSq < pagMinDist * pagMinDist && pdSq > 1e-6) {
-      const dist = Math.sqrt(pdSq);
-      const nx = pos.x / dist;
-      const nz = pos.z / dist;
-      pos.x = nx * pagMinDist;
-      pos.z = nz * pagMinDist;
-      const vn = vel.x * nx + vel.z * nz;
-      if (vn < 0) {
-        maxImpact = Math.max(maxImpact, -vn);
-        vel.x -= nx * vn * 1.15;
-        vel.z -= nz * vn * 1.15;
-      }
-      collided = true;
-      outNX = nx;
-      outNZ = nz;
-    }
-
-    for (const box of this.colliders) {
-      const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
-      const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
-      const dx = pos.x - closestX;
-      const dz = pos.z - closestZ;
-      const distSq = dx * dx + dz * dz;
-
-      if (distSq < radius * radius) {
-        let nx = 0;
-        let nz = 0;
-        let overlap = 0;
-
-        if (distSq > 1e-6) {
-          const dist = Math.sqrt(distSq);
-          nx = dx / dist;
-          nz = dz / dist;
-          overlap = radius - dist;
-        } else {
-          const dl = Math.abs(pos.x - box.minX);
-          const dr = Math.abs(box.maxX - pos.x);
-          const dt = Math.abs(pos.z - box.minZ);
-          const db = Math.abs(box.maxZ - pos.z);
-          const m = Math.min(dl, dr, dt, db);
-          if (m === dl) {
-            nx = -1;
-            overlap = dl + radius;
-          } else if (m === dr) {
-            nx = 1;
-            overlap = dr + radius;
-          } else if (m === dt) {
-            nz = -1;
-            overlap = dt + radius;
-          } else {
-            nz = 1;
-            overlap = db + radius;
-          }
-        }
-
-        pos.x += nx * overlap;
-        pos.z += nz * overlap;
-
-        const vn = vel.x * nx + vel.z * nz;
-        if (vn < 0) {
-          maxImpact = Math.max(maxImpact, -vn);
-          vel.x -= nx * vn * 1.12;
-          vel.z -= nz * vn * 1.12;
-        }
-        collided = true;
-        outNX = nx;
-        outNZ = nz;
-      }
-    }
-
-    return { collided, impactSpeed: maxImpact, normalX: outNX, normalZ: outNZ };
+    return resolveTownCircleCollision(this.colliders, pos, vel, radius);
   }
 
   hasLineOfSight(ax: number, az: number, bx: number, bz: number, pad = 0.8): boolean {
-    const dx = bx - ax;
-    const dz = bz - az;
-    const lenSq = dx * dx + dz * dz;
-    if (lenSq < 1e-4) return true;
-
-    const tPag = Math.max(0, Math.min(1, (-ax * dx - az * dz) / lenSq));
-    const px = ax + dx * tPag;
-    const pz = az + dz * tPag;
-    if (px * px + pz * pz < (PAGODA_COLLISION_RADIUS + pad) ** 2) {
-      return false;
-    }
-
-    for (const b of this.colliders) {
-      const minX = b.minX - pad;
-      const maxX = b.maxX + pad;
-      const minZ = b.minZ - pad;
-      const maxZ = b.maxZ + pad;
-
-      let tMin = 0;
-      let tMax = 1;
-
-      if (Math.abs(dx) < 1e-6) {
-        if (ax < minX || ax > maxX) continue;
-      } else {
-        const inv = 1 / dx;
-        let t1 = (minX - ax) * inv;
-        let t2 = (maxX - ax) * inv;
-        if (t1 > t2) [t1, t2] = [t2, t1];
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) continue;
-      }
-
-      if (Math.abs(dz) < 1e-6) {
-        if (az < minZ || az > maxZ) continue;
-      } else {
-        const inv = 1 / dz;
-        let t1 = (minZ - az) * inv;
-        let t2 = (maxZ - az) * inv;
-        if (t1 > t2) [t1, t2] = [t2, t1];
-        tMin = Math.max(tMin, t1);
-        tMax = Math.min(tMax, t2);
-        if (tMin > tMax) continue;
-      }
-
-      return false;
-    }
-    return true;
+    return hasTownLineOfSight(this.colliders, ax, az, bx, bz, pad);
   }
 
   findNearestRoadNode(x: number, z: number): RoadNode {
-    let best = this.roadNodes[0];
-    let bestDist = Infinity;
-    for (const node of this.roadNodes) {
-      const d = (node.x - x) ** 2 + (node.z - z) ** 2;
-      if (d < bestDist) {
-        bestDist = d;
-        best = node;
-      }
-    }
-    return best;
+    return findNearestTownRoadNode(this.roadNodes, x, z);
   }
 
   getNextRoadWaypoint(fromX: number, fromZ: number, toX: number, toZ: number): RoadNode {
-    const start = this.findNearestRoadNode(fromX, fromZ);
-    const goal = this.findNearestRoadNode(toX, toZ);
-    if (start.id === goal.id) return goal;
-
-    const visited = new Set<number>([start.id]);
-    const parent = new Map<number, number>();
-    const queue: number[] = [start.id];
-
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
-      if (curr === goal.id) break;
-      for (const next of this.roadNodes[curr].neighbors) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          parent.set(next, curr);
-          queue.push(next);
-        }
-      }
-    }
-
-    if (!parent.has(goal.id)) return start;
-    let step = goal.id;
-    while (parent.get(step) !== undefined && parent.get(step) !== start.id) {
-      step = parent.get(step)!;
-    }
-
-    const nextNode = this.roadNodes[step];
-    const dxToStart = start.x - fromX;
-    const dzToStart = start.z - fromZ;
-    const distStartSq = dxToStart * dxToStart + dzToStart * dzToStart;
-    if (distStartSq < 100) return nextNode;
-
-    // Keep advancing when already past start along the start -> nextNode road corridor
-    const segX = nextNode.x - start.x;
-    const segZ = nextNode.z - start.z;
-    const segLen = Math.hypot(segX, segZ);
-    if (segLen > 1e-4) {
-      const dirX = segX / segLen;
-      const dirZ = segZ / segLen;
-      const relX = fromX - start.x;
-      const relZ = fromZ - start.z;
-      const along = relX * dirX + relZ * dirZ;
-      const perp = Math.abs(relX * dirZ - relZ * dirX);
-      if (along > 0 && along < segLen && perp <= 10) {
-        return nextNode;
-      }
-    }
-
-    return start;
+    return getNextTownRoadWaypoint(this.roadNodes, fromX, fromZ, toX, toZ);
   }
 
   /** Ordered road-graph polyline from (fromX, fromZ) to (toX, toZ) for minimap navigation */

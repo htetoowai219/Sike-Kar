@@ -157,9 +157,10 @@ export class SoundEngine {
   }
 
   /** Classic Burmese Sike-Kar double brass bell chime: "Tring-Tring!" */
-  playBell(): void {
+  playBell(gainScale = 1): void {
     this.unlock();
     if (!this.ctx || !this.masterGain) return;
+    const peakGain = Math.max(0.02, Math.min(1, gainScale)) * 0.22;
     const now = this.ctx.currentTime;
     const rings = [0, 0.12];
     for (const offset of rings) {
@@ -174,7 +175,7 @@ export class SoundEngine {
       harmonic.frequency.setValueAtTime(4970, t);
 
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.22, t + 0.005);
+      gain.gain.linearRampToValueAtTime(peakGain, t + 0.005);
       gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
 
       const hGain = this.ctx.createGain();
@@ -427,5 +428,22 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.26);
     });
+  }
+
+  playSirenChirp(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.linearRampToValueAtTime(980, now + 0.14);
+    osc.frequency.linearRampToValueAtTime(640, now + 0.28);
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.31);
   }
 }

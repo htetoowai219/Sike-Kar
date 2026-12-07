@@ -10,12 +10,26 @@ import {
   ItemId,
   MobileControlScheme,
   PlatformMode,
+  RadarObjectiveMarker,
+  RemoteNameplateData,
+  RivalRadarMarker,
   SKILLS_CATALOG,
+  SessionMode,
   SkillHudState,
   SkillId,
   SurvivalDurationSec,
   WORLD_HALF_SIZE,
 } from '../types';
+import {
+  FARE_TARGET_OPTIONS,
+  FareTarget,
+  MatchEndReason,
+  MatchStanding,
+  PlayerRaceState,
+  RoomSnapshot,
+  SIKE_KAR_COLORS,
+  getColorOption,
+} from '../shared/protocol';
 import { AVENUE_COORDS, TownWorld } from '../world/TownWorld';
 import { PoliceUnit } from '../entities/PoliceManager';
 import { TouchController, TouchInputSnapshot } from './TouchController';
@@ -30,6 +44,12 @@ export interface GameSummaryStats {
   faresRequired: number;
   mode: GameMode;
   reason: GameOverReason;
+  isMultiplayer?: boolean;
+  mpReason?: MatchEndReason;
+  mpWinnerId?: string;
+  mpLocalPlayerId?: string | null;
+  mpStandings?: MatchStanding[];
+  mpTargetFares?: number;
 }
 
 export interface CopHpBarData {
@@ -42,9 +62,12 @@ export interface CopHpBarData {
 
 export interface UIActions {
   onOpenSetup: () => void;
+  onOpenMultiplayer: () => void;
   onOpenGuide: () => void;
   onCloseGuide: () => void;
   onOpenSettings: () => void;
+  onCloseSettings: () => void;
+  onOpenPauseSettings: () => void;
   onBackToLanding: () => void;
   onStartGame: () => void;
   onResumeGame: () => void;
@@ -61,6 +84,16 @@ export interface UIActions {
   onUseItem: () => void;
   onInteract: () => void;
   onRingBell: () => void;
+  onHostRoom: (name: string) => void;
+  onJoinRoom: (code: string, name: string) => void;
+  onLeaveMpRoom: () => void;
+  onUpdateMpName: (name: string) => void;
+  onSelectMpColor: (colorId: string) => void;
+  onSelectMpSkill: (skillId: SkillId) => void;
+  onToggleMpReady: () => void;
+  onSetFareTarget: (fareTarget: FareTarget) => void;
+  onStartMpMatch: () => void;
+  onBackToMpLobby: () => void;
 }
 
 const SVG_VOLUME_ON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.49 4.49 0 0 0 16.5 12z"/></svg>`;
@@ -74,6 +107,8 @@ export class UIManager {
   private readonly hudEl: HTMLElement;
   private readonly landingEl: HTMLElement;
   private readonly setupEl: HTMLElement;
+  private readonly mpEntryEl: HTMLElement;
+  private readonly mpLobbyEl: HTMLElement;
   private readonly guideEl: HTMLElement;
   private readonly settingsEl: HTMLElement;
   private readonly pauseEl: HTMLElement;
@@ -123,8 +158,10 @@ export class UIManager {
 
   // Overlay projection layers
   private readonly copHpLayerEl: HTMLElement;
+  private readonly mpNameplateLayerEl: HTMLElement;
   private readonly floatingLayerEl: HTMLElement;
   private readonly copBarPool = new Map<number, HTMLElement>();
+  private readonly nameplatePool = new Map<string, HTMLElement>();
 
   // Mobile strip HP mirror
   private readonly mobileHealthBarEl: HTMLElement;
@@ -152,8 +189,46 @@ export class UIManager {
   private readonly muteToggleBtn: HTMLButtonElement;
   private readonly shakeToggleBtn: HTMLButtonElement;
 
+  // Multiplayer DOM refs
+  private readonly mpNameInput: HTMLInputElement;
+  private readonly mpCodeInput: HTMLInputElement;
+  private readonly mpHostBtn: HTMLButtonElement;
+  private readonly mpJoinBtn: HTMLButtonElement;
+  private readonly mpEntryErrorEl: HTMLElement;
+  private readonly mpEntryStatusEl: HTMLElement;
+  private readonly mpLobbyCodeEl: HTMLElement;
+  private readonly mpCopyLinkBtn: HTMLButtonElement;
+  private readonly mpLobbyCountEl: HTMLElement;
+  private readonly mpLobbyRosterEl: HTMLElement;
+  private readonly mpLobbyNoticeEl: HTMLElement;
+  private readonly mpColorBtns = new Map<string, HTMLButtonElement>();
+  private readonly mpSkillBtns = new Map<SkillId, HTMLButtonElement>();
+  private readonly mpFareBtns = new Map<FareTarget, HTMLButtonElement>();
+  private readonly mpFareHostWrapEl: HTMLElement;
+  private readonly mpFareReadonlyEl: HTMLElement;
+  private readonly mpReadyBtn: HTMLButtonElement;
+  private readonly mpStartBtn: HTMLButtonElement;
+  private readonly mpLobbyHintEl: HTMLElement;
+  private readonly mpLobbyNameInput: HTMLInputElement;
+
+  // Pause mode toggle refs
+  private readonly pauseKickerEl: HTMLElement;
+  private readonly pauseTitleEl: HTMLElement;
+  private readonly pauseRestartBtn: HTMLButtonElement;
+  private readonly pauseGuideBtn: HTMLButtonElement;
+  private readonly pauseSettingsBtn: HTMLButtonElement;
+  private readonly pauseHomeBtn: HTMLButtonElement;
+  private readonly mpScoreboardEl: HTMLElement;
+  private readonly mpRespawnBannerEl: HTMLElement;
+  private readonly goMpStandingsEl: HTMLElement;
+  private readonly goRetryBtn: HTMLButtonElement;
+  private readonly goHomeBtn: HTMLButtonElement;
+
   private currentSettings: GameSettings | null = null;
   private currentState: GameState = 'landing';
+  private sessionMode: SessionMode = 'solo';
+  private mpFareTarget: FareTarget = 5;
+  private copyResetTimer: number | undefined;
   private displayedScore = 0;
   private targetScore = 0;
   private scoreDeltaTimeout: number | undefined;
@@ -172,6 +247,8 @@ export class UIManager {
     this.hudEl = this.q('#hud');
     this.landingEl = this.q('#screen-landing');
     this.setupEl = this.q('#screen-setup');
+    this.mpEntryEl = this.q('#screen-mp-entry');
+    this.mpLobbyEl = this.q('#screen-mp-lobby');
     this.guideEl = this.q('#screen-guide');
     this.settingsEl = this.q('#screen-settings');
     this.pauseEl = this.q('#screen-pause');
@@ -225,6 +302,7 @@ export class UIManager {
     this.hudInteractLabel = this.q('#hud-interact-label');
 
     this.copHpLayerEl = this.q('#cop-hp-layer');
+    this.mpNameplateLayerEl = this.q('#mp-nameplate-layer');
     this.floatingLayerEl = this.q('#floating-numbers');
 
     this.mobileHealthBarEl = this.q('#m-health-bar');
@@ -245,6 +323,36 @@ export class UIManager {
     this.settingsSchemeBlock = this.q('#settings-scheme-block');
     this.muteToggleBtn = this.q('#btn-setting-mute') as HTMLButtonElement;
     this.shakeToggleBtn = this.q('#btn-setting-shake') as HTMLButtonElement;
+
+    this.mpNameInput = this.q('#mp-name-input') as HTMLInputElement;
+    this.mpCodeInput = this.q('#mp-code-input') as HTMLInputElement;
+    this.mpHostBtn = this.q('#btn-mp-host') as HTMLButtonElement;
+    this.mpJoinBtn = this.q('#btn-mp-join') as HTMLButtonElement;
+    this.mpEntryErrorEl = this.q('#mp-entry-error');
+    this.mpEntryStatusEl = this.q('#mp-entry-status');
+    this.mpLobbyCodeEl = this.q('#mp-lobby-code');
+    this.mpCopyLinkBtn = this.q('#btn-mp-copy-link') as HTMLButtonElement;
+    this.mpLobbyCountEl = this.q('#mp-lobby-count');
+    this.mpLobbyRosterEl = this.q('#mp-lobby-roster');
+    this.mpLobbyNoticeEl = this.q('#mp-lobby-notice');
+    this.mpFareHostWrapEl = this.q('#mp-fare-host-wrap');
+    this.mpFareReadonlyEl = this.q('#mp-fare-readonly');
+    this.mpReadyBtn = this.q('#btn-mp-ready') as HTMLButtonElement;
+    this.mpStartBtn = this.q('#btn-mp-start') as HTMLButtonElement;
+    this.mpLobbyHintEl = this.q('#mp-lobby-hint');
+    this.mpLobbyNameInput = this.q('#mp-lobby-name-input') as HTMLInputElement;
+
+    this.pauseKickerEl = this.q('#pause-kicker');
+    this.pauseTitleEl = this.q('#pause-title');
+    this.pauseRestartBtn = this.q('#btn-pause-restart') as HTMLButtonElement;
+    this.pauseGuideBtn = this.q('#btn-pause-guide') as HTMLButtonElement;
+    this.pauseSettingsBtn = this.q('#btn-pause-settings') as HTMLButtonElement;
+    this.pauseHomeBtn = this.q('#btn-pause-home') as HTMLButtonElement;
+    this.mpScoreboardEl = this.q('#mp-scoreboard');
+    this.mpRespawnBannerEl = this.q('#mp-respawn-banner');
+    this.goMpStandingsEl = this.q('#go-mp-standings');
+    this.goRetryBtn = this.q('#btn-go-retry') as HTMLButtonElement;
+    this.goHomeBtn = this.q('#btn-go-home') as HTMLButtonElement;
 
     this.collectChoiceButtons();
     this.bindUIEvents();
@@ -317,9 +425,35 @@ export class UIManager {
       })
       .join('');
 
+    const mpColorButtonsHtml = SIKE_KAR_COLORS.map(
+      (c) => `
+        <button type="button" class="mp-swatch-btn" data-mp-color="${c.id}" aria-label="${c.label}" title="${c.label}">
+          <span class="mp-swatch-chip" style="background-color: ${c.cssHex}"></span>
+          <span class="mp-swatch-name">${c.label}</span>
+        </button>
+      `,
+    ).join('');
+
+    const mpSkillButtonsHtml = (Object.keys(SKILLS_CATALOG) as SkillId[])
+      .map((id) => {
+        const s = SKILLS_CATALOG[id];
+        return `
+          <button type="button" class="mp-skill-pill" data-mp-skill="${s.id}" title="${s.shortDesc}">
+            <img src="${s.icon}" alt="${s.name}" />
+            <span>${s.name}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const mpFareButtonsHtml = FARE_TARGET_OPTIONS.map(
+      (n) => `<button type="button" class="dur-btn mp-fare-btn" data-mp-fare="${n}">${n} FARES</button>`,
+    ).join('');
+
     return `
       <!-- Projected 3D->2D layers behind HUD chrome -->
       <div class="cop-hp-layer hidden" id="cop-hp-layer"></div>
+      <div class="mp-nameplate-layer hidden" id="mp-nameplate-layer"></div>
       <div class="floating-numbers hidden" id="floating-numbers"></div>
 
       <!-- In-Game HUD -->
@@ -347,6 +481,8 @@ export class UIManager {
             <div class="hp-track"><div class="hp-fill" id="m-health-bar"></div></div>
             <span class="hp-num" id="m-health-pct">100</span>
           </div>
+
+          <div class="mp-scoreboard hidden" id="mp-scoreboard"></div>
         </div>
 
         <!-- Top Center: Big Clock, Fare Objective & Dynamic Banners -->
@@ -377,6 +513,10 @@ export class UIManager {
           <div class="busted-banner hidden" id="busted-banner">
             <span class="busted-title">BEING BUSTED!</span>
             <div class="busted-track"><div class="busted-fill" id="busted-bar"></div></div>
+          </div>
+
+          <div class="center-banner mp-respawn hidden" id="mp-respawn-banner">
+            WRECKED — RESPAWNING IN 3.0s
           </div>
         </div>
 
@@ -469,7 +609,10 @@ export class UIManager {
           </div>
 
           <div class="ticket-actions">
-            <button type="button" class="t-btn t-btn-primary t-btn-lg" id="btn-landing-play">PLAY</button>
+            <div class="landing-play-row">
+              <button type="button" class="t-btn t-btn-primary t-btn-lg" id="btn-landing-play">PLAY</button>
+              <button type="button" class="t-btn t-btn-jade t-btn-lg" id="btn-landing-mp">MULTIPLAYER</button>
+            </div>
             <div class="ticket-sub-btns">
               <button type="button" class="t-btn" id="btn-landing-guide">GUIDE</button>
               <button type="button" class="t-btn" id="btn-landing-settings">SETTINGS</button>
@@ -537,6 +680,90 @@ export class UIManager {
           </div>
 
           <button type="button" class="t-btn t-btn-primary t-btn-lg" id="btn-setup-start">START CHASE</button>
+        </div>
+      </section>
+
+      <!-- Screen 2B: Multiplayer Host / Join Entry -->
+      <section class="overlay-screen hidden" id="screen-mp-entry">
+        <div class="ticket-shell mp-shell">
+          <div class="shell-topbar">
+            <button type="button" class="t-btn t-btn-sm" id="btn-mp-entry-back">BACK</button>
+            <h2 class="shell-title">MULTIPLAYER ROOMS</h2>
+            <span class="shell-spacer"></span>
+          </div>
+
+          <div class="mp-field-block">
+            <label class="strip-label" for="mp-name-input">RIDER DISPLAY NAME (MAX 16)</label>
+            <input class="mp-text-input" id="mp-name-input" type="text" maxlength="16" placeholder="Rider" autocomplete="nickname" />
+          </div>
+
+          <div class="mp-banner-status hidden" id="mp-entry-status">Connecting to room server...</div>
+          <div class="mp-banner-error hidden" id="mp-entry-error" role="alert"></div>
+
+          <div class="mp-entry-grid">
+            <div class="mp-entry-card">
+              <span class="strip-label">HOST PRIVATE ROOM</span>
+              <p class="mp-card-copy">Creates a 4-letter code and shareable link for 2–4 riders.</p>
+              <button type="button" class="t-btn t-btn-primary" id="btn-mp-host">HOST ROOM</button>
+            </div>
+
+            <div class="mp-entry-card">
+              <label class="strip-label" for="mp-code-input">JOIN WITH 4-LETTER CODE</label>
+              <input class="mp-code-input" id="mp-code-input" type="text" maxlength="4" placeholder="ABCD" autocomplete="off" spellcheck="false" />
+              <button type="button" class="t-btn t-btn-jade" id="btn-mp-join">JOIN ROOM</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Screen 2C: Multiplayer Room Lobby -->
+      <section class="overlay-screen hidden" id="screen-mp-lobby">
+        <div class="ticket-shell mp-lobby-shell">
+          <div class="shell-topbar mp-lobby-topbar">
+            <button type="button" class="t-btn t-btn-sm t-btn-danger" id="btn-mp-lobby-leave">LEAVE</button>
+            <div class="mp-room-badge">
+              <span class="strip-label">ROOM CODE</span>
+              <strong id="mp-lobby-code">----</strong>
+            </div>
+            <button type="button" class="t-btn t-btn-sm" id="btn-mp-copy-link">COPY INVITE LINK</button>
+          </div>
+
+          <div class="mp-banner-error hidden" id="mp-lobby-notice" role="status"></div>
+
+          <div class="mp-lobby-section">
+            <div class="mp-section-head">
+              <span class="strip-label">RIDERS</span>
+              <span class="mp-count-pill" id="mp-lobby-count">1 / 4</span>
+            </div>
+            <div class="mp-roster-list" id="mp-lobby-roster"></div>
+          </div>
+
+          <div class="mp-lobby-section">
+            <label class="strip-label" for="mp-lobby-name-input">YOUR NAME</label>
+            <input class="mp-text-input mp-text-input-sm" id="mp-lobby-name-input" type="text" maxlength="16" placeholder="Rider" />
+          </div>
+
+          <div class="mp-lobby-section">
+            <span class="strip-label">SIKE-KAR PAINT</span>
+            <div class="mp-color-grid">${mpColorButtonsHtml}</div>
+          </div>
+
+          <div class="mp-lobby-section">
+            <span class="strip-label">ACTIVE SKILL</span>
+            <div class="mp-skill-grid">${mpSkillButtonsHtml}</div>
+          </div>
+
+          <div class="mp-lobby-section">
+            <span class="strip-label">RACE TARGET (FIRST TO COMPLETE)</span>
+            <div class="mp-fare-pills" id="mp-fare-host-wrap">${mpFareButtonsHtml}</div>
+            <div class="mp-fare-readonly hidden" id="mp-fare-readonly">TARGET: 5 FARES (HOST SETS)</div>
+          </div>
+
+          <div class="mp-lobby-footer">
+            <button type="button" class="t-btn t-btn-lg" id="btn-mp-ready">READY UP</button>
+            <button type="button" class="t-btn t-btn-primary t-btn-lg hidden" id="btn-mp-start">START MATCH</button>
+            <p class="mp-lobby-hint" id="mp-lobby-hint"></p>
+          </div>
         </div>
       </section>
 
@@ -677,11 +904,12 @@ export class UIManager {
       <!-- Screen 5: Pause -->
       <section class="overlay-screen hidden" id="screen-pause">
         <div class="ticket-shell compact-shell">
-          <span class="ticket-kicker">RUN PAUSED</span>
-          <h2 class="shell-title">PULL OVER</h2>
+          <span class="ticket-kicker" id="pause-kicker">RUN PAUSED</span>
+          <h2 class="shell-title" id="pause-title">PULL OVER</h2>
           <div class="ticket-actions">
             <button type="button" class="t-btn t-btn-primary" id="btn-pause-resume">RESUME</button>
             <button type="button" class="t-btn" id="btn-pause-restart">RESTART</button>
+            <button type="button" class="t-btn hidden" id="btn-pause-settings">SETTINGS</button>
             <button type="button" class="t-btn" id="btn-pause-guide">GUIDE</button>
             <button type="button" class="t-btn t-btn-danger" id="btn-pause-home">BACK TO HOME</button>
           </div>
@@ -694,6 +922,8 @@ export class UIManager {
           <span class="ticket-kicker" id="go-kicker">RUN OVER</span>
           <h2 class="go-headline" id="go-headline">BUSTED!</h2>
           <p class="go-sub" id="go-sub"></p>
+
+          <div class="mp-standings hidden" id="go-mp-standings"></div>
 
           <div class="summary-grid" id="go-stats"></div>
 
@@ -733,26 +963,117 @@ export class UIManager {
     this.root.querySelectorAll<HTMLButtonElement>('.skill-pick-btn[data-skill]').forEach((btn) => {
       this.skillSelectBtns.set(btn.dataset.skill as SkillId, btn);
     });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mp-color]').forEach((btn) => {
+      const id = btn.dataset.mpColor;
+      if (id) this.mpColorBtns.set(id, btn);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mp-skill]').forEach((btn) => {
+      const id = btn.dataset.mpSkill as SkillId | undefined;
+      if (id) this.mpSkillBtns.set(id, btn);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mp-fare]').forEach((btn) => {
+      const fare = Number(btn.dataset.mpFare) as FareTarget;
+      this.mpFareBtns.set(fare, btn);
+    });
   }
 
   private bindUIEvents(): void {
     this.q('#btn-landing-play').addEventListener('click', () => this.actions.onOpenSetup());
+    this.q('#btn-landing-mp').addEventListener('click', () => this.actions.onOpenMultiplayer());
     this.q('#btn-landing-guide').addEventListener('click', () => this.actions.onOpenGuide());
     this.q('#btn-landing-settings').addEventListener('click', () => this.actions.onOpenSettings());
 
     this.q('#btn-setup-back').addEventListener('click', () => this.actions.onBackToLanding());
     this.q('#btn-setup-start').addEventListener('click', () => this.actions.onStartGame());
 
+    this.q('#btn-mp-entry-back').addEventListener('click', () => this.actions.onBackToLanding());
+    this.mpHostBtn.addEventListener('click', () => this.actions.onHostRoom(this.mpNameInput.value));
+    this.mpJoinBtn.addEventListener('click', () =>
+      this.actions.onJoinRoom(this.mpCodeInput.value, this.mpNameInput.value),
+    );
+    this.mpCodeInput.addEventListener('input', () => {
+      this.mpCodeInput.value = this.mpCodeInput.value
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 4);
+    });
+    this.mpCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.actions.onJoinRoom(this.mpCodeInput.value, this.mpNameInput.value);
+      }
+    });
+
+    this.q('#btn-mp-lobby-leave').addEventListener('click', () => this.actions.onLeaveMpRoom());
+    this.mpCopyLinkBtn.addEventListener('click', () => {
+      const code = this.mpLobbyCodeEl.textContent?.trim() ?? '';
+      if (!code || code === '----') return;
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`;
+      navigator.clipboard?.writeText(inviteUrl).catch(() => {
+        // Clipboard permission unavailable in non-HTTPS contexts; show URL in hint fallback
+        this.mpLobbyHintEl.textContent = `Invite link: ${inviteUrl}`;
+      });
+      this.mpCopyLinkBtn.textContent = 'COPIED!';
+      window.clearTimeout(this.copyResetTimer);
+      this.copyResetTimer = window.setTimeout(() => {
+        this.mpCopyLinkBtn.textContent = 'COPY INVITE LINK';
+      }, 1500);
+    });
+
+    this.mpLobbyNameInput.addEventListener('change', () => {
+      this.actions.onUpdateMpName(this.mpLobbyNameInput.value);
+    });
+    this.mpLobbyNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.mpLobbyNameInput.blur();
+      }
+    });
+
+    for (const [colorId, btn] of this.mpColorBtns) {
+      btn.addEventListener('click', () => this.actions.onSelectMpColor(colorId));
+    }
+    for (const [skillId, btn] of this.mpSkillBtns) {
+      btn.addEventListener('click', () => this.actions.onSelectMpSkill(skillId));
+    }
+    for (const [fare, btn] of this.mpFareBtns) {
+      btn.addEventListener('click', () => this.actions.onSetFareTarget(fare));
+    }
+    this.mpReadyBtn.addEventListener('click', () => this.actions.onToggleMpReady());
+    this.mpStartBtn.addEventListener('click', () => this.actions.onStartMpMatch());
+
     this.q('#btn-guide-back').addEventListener('click', () => this.actions.onCloseGuide());
-    this.q('#btn-settings-back').addEventListener('click', () => this.actions.onBackToLanding());
+    this.q('#btn-settings-back').addEventListener('click', () => this.actions.onCloseSettings());
 
     this.q('#btn-pause-resume').addEventListener('click', () => this.actions.onResumeGame());
-    this.q('#btn-pause-restart').addEventListener('click', () => this.actions.onRestartGame());
-    this.q('#btn-pause-guide').addEventListener('click', () => this.actions.onOpenGuide());
-    this.q('#btn-pause-home').addEventListener('click', () => this.actions.onBackToLanding());
+    this.pauseRestartBtn.addEventListener('click', () => this.actions.onRestartGame());
+    this.pauseSettingsBtn.addEventListener('click', () => this.actions.onOpenPauseSettings());
+    this.pauseGuideBtn.addEventListener('click', () => this.actions.onOpenGuide());
+    this.pauseHomeBtn.addEventListener('click', () => {
+      if (this.sessionMode === 'multiplayer') {
+        this.actions.onLeaveMpRoom();
+      } else {
+        this.actions.onBackToLanding();
+      }
+    });
 
-    this.q('#btn-go-retry').addEventListener('click', () => this.actions.onRestartGame());
-    this.q('#btn-go-home').addEventListener('click', () => this.actions.onBackToLanding());
+    this.goRetryBtn.addEventListener('click', () => {
+      if (this.sessionMode === 'multiplayer') {
+        this.actions.onBackToMpLobby();
+      } else {
+        this.actions.onRestartGame();
+      }
+    });
+    this.goHomeBtn.addEventListener('click', () => {
+      if (this.sessionMode === 'multiplayer') {
+        this.actions.onLeaveMpRoom();
+      } else {
+        this.actions.onBackToLanding();
+      }
+    });
 
     // Guide tabs
     this.root.querySelectorAll<HTMLButtonElement>('.guide-tab').forEach((tabBtn) => {
@@ -953,7 +1274,10 @@ export class UIManager {
         this.fareDwellEl.style.width = '100%';
       } else {
         this.hudInteractLabel.textContent = 'INTERACT';
-        this.fareTextEl.textContent = `${quotaPrefix}PICKUP PASSENGER`;
+        this.fareTextEl.textContent =
+          this.sessionMode === 'multiplayer'
+            ? `${quotaPrefix}${fare.destinationName.toUpperCase()}`
+            : `${quotaPrefix}PICKUP PASSENGER`;
         this.fareDwellEl.style.width = '0%';
       }
     });
@@ -1125,13 +1449,284 @@ export class UIManager {
     }
 
     this.renderSkillCaption(s.selectedSkill);
-    this.modeBadgeEl.textContent =
-      s.selectedMode === 'survival'
-        ? `SURVIVAL ${s.survivalDuration / 60}M`
-        : 'INFINITE';
+    if (this.sessionMode === 'solo') {
+      this.modeBadgeEl.textContent =
+        s.selectedMode === 'survival'
+          ? `SURVIVAL ${s.survivalDuration / 60}M`
+          : 'INFINITE';
+    } else {
+      this.modeBadgeEl.textContent = `MP · TARGET ${this.mpFareTarget} FARES`;
+    }
 
     this.touchController.setScheme(s.mobileControlScheme);
     this.touchController.setVisible(this.currentState === 'playing' && isMobile);
+  }
+
+  setSessionMode(mode: SessionMode, fareTarget?: FareTarget): void {
+    this.sessionMode = mode;
+    if (fareTarget) {
+      this.mpFareTarget = fareTarget;
+    }
+    const isMp = mode === 'multiplayer';
+    document.body.classList.toggle('mp-session', isMp);
+
+    if (isMp) {
+      this.modeBadgeEl.textContent = `MP · TARGET ${this.mpFareTarget} FARES`;
+      this.pauseKickerEl.textContent = 'MULTIPLAYER ROOM';
+      this.pauseTitleEl.textContent = 'MENU (LIVE WORLD)';
+      this.pauseRestartBtn.classList.add('hidden');
+      this.pauseGuideBtn.classList.add('hidden');
+      this.pauseSettingsBtn.classList.remove('hidden');
+      this.pauseHomeBtn.textContent = 'LEAVE ROOM';
+      this.heatStarsEl.classList.remove('hidden');
+      this.farePillEl.classList.remove('hidden');
+      this.hudItemSlot.classList.remove('hidden');
+      this.hudInteractBtn.classList.remove('hidden');
+      this.mpScoreboardEl.classList.remove('hidden');
+      this.mpRespawnBannerEl.classList.add('hidden');
+      this.graceBannerEl.classList.add('hidden');
+      this.extractionBannerEl.classList.add('hidden');
+      this.perimeterBannerEl.classList.add('hidden');
+      this.repairBannerEl.classList.add('hidden');
+      this.bustedBannerEl.classList.add('hidden');
+    } else {
+      const s = this.currentSettings;
+      this.modeBadgeEl.textContent =
+        s?.selectedMode === 'survival'
+          ? `SURVIVAL ${s.survivalDuration / 60}M`
+          : 'INFINITE';
+      this.pauseKickerEl.textContent = 'RUN PAUSED';
+      this.pauseTitleEl.textContent = 'PULL OVER';
+      this.pauseRestartBtn.classList.remove('hidden');
+      this.pauseGuideBtn.classList.remove('hidden');
+      this.pauseSettingsBtn.classList.add('hidden');
+      this.pauseHomeBtn.textContent = 'BACK TO HOME';
+      this.heatStarsEl.classList.remove('hidden');
+      this.farePillEl.classList.remove('hidden');
+      this.hudItemSlot.classList.remove('hidden');
+      this.hudInteractBtn.classList.remove('hidden');
+      this.mpScoreboardEl.classList.add('hidden');
+      this.mpScoreboardEl.innerHTML = '';
+      this.mpRespawnBannerEl.classList.add('hidden');
+    }
+  }
+
+  renderMpScoreboard(
+    players: PlayerRaceState[],
+    localPlayerId: string | null,
+    fareTarget: number,
+  ): void {
+    this.mpScoreboardEl.innerHTML = '';
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      const color = getColorOption(p.colorId);
+      const row = document.createElement('div');
+      row.className = 'mp-sb-row';
+      if (p.id === localPlayerId) row.classList.add('is-you');
+      if (i === 0 && p.faresDone > 0) row.classList.add('is-leader');
+      if (p.respawning) row.classList.add('is-down');
+
+      const dot = document.createElement('span');
+      dot.className = 'mp-sb-dot';
+      dot.style.backgroundColor = color.cssHex;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'mp-sb-name';
+      nameEl.textContent = p.id === localPlayerId ? `${p.name} (YOU)` : p.name;
+
+      const badge = document.createElement('span');
+      badge.className = 'mp-sb-carry';
+      if (p.respawning) {
+        badge.textContent = '✕';
+        badge.classList.add('down');
+      } else if (p.hasPassenger) {
+        badge.textContent = '●';
+        badge.classList.add('busy');
+      }
+
+      const countEl = document.createElement('strong');
+      countEl.className = 'mp-sb-fares';
+      countEl.textContent = `${p.faresDone}/${fareTarget}`;
+
+      row.append(dot, nameEl, badge, countEl);
+      this.mpScoreboardEl.appendChild(row);
+    }
+  }
+
+  setMpRespawnBanner(active: boolean, reasonLabel = 'WRECKED', secondsLeft = 0): void {
+    this.mpRespawnBannerEl.classList.toggle('hidden', !active);
+    if (active) {
+      this.mpRespawnBannerEl.textContent = `${reasonLabel} — RESPAWNING IN ${secondsLeft.toFixed(1)}s`;
+    }
+  }
+
+  setMpEntryState(opts: {
+    defaultName?: string;
+    prefillCode?: string;
+    connecting?: boolean;
+    error?: string | null;
+  }): void {
+    if (opts.defaultName !== undefined && this.mpNameInput.value.trim() === '') {
+      this.mpNameInput.value = opts.defaultName;
+    }
+    if (opts.prefillCode !== undefined) {
+      this.mpCodeInput.value = opts.prefillCode.toUpperCase().slice(0, 4);
+    }
+    const busy = Boolean(opts.connecting);
+    this.mpHostBtn.disabled = busy;
+    this.mpJoinBtn.disabled = busy;
+    this.mpEntryStatusEl.classList.toggle('hidden', !busy);
+
+    const err = opts.error?.trim() ?? '';
+    this.mpEntryErrorEl.textContent = err;
+    this.mpEntryErrorEl.classList.toggle('hidden', err.length === 0);
+  }
+
+  renderMpLobby(
+    room: RoomSnapshot,
+    localPlayerId: string | null,
+    notice?: string | null,
+  ): void {
+    this.mpLobbyCodeEl.textContent = room.code;
+    this.mpLobbyCountEl.textContent = `${room.players.length} / 4`;
+
+    const isHost = localPlayerId !== null && room.hostId === localPlayerId;
+    const localMember = room.players.find((p) => p.id === localPlayerId) ?? null;
+
+    if (localMember && document.activeElement !== this.mpLobbyNameInput) {
+      this.mpLobbyNameInput.value = localMember.name;
+    }
+
+    this.mpLobbyRosterEl.innerHTML = '';
+    for (const player of room.players) {
+      const color = getColorOption(player.colorId);
+      const row = document.createElement('div');
+      row.className = 'mp-roster-row';
+      if (player.id === localPlayerId) row.classList.add('is-you');
+
+      const left = document.createElement('div');
+      left.className = 'mp-roster-left';
+
+      const chip = document.createElement('span');
+      chip.className = 'mp-roster-color';
+      chip.style.backgroundColor = color.cssHex;
+
+      const nameEl = document.createElement('strong');
+      nameEl.className = 'mp-roster-name';
+      nameEl.textContent = player.name;
+
+      left.append(chip, nameEl);
+
+      if (player.id === localPlayerId) {
+        const youBadge = document.createElement('span');
+        youBadge.className = 'mp-tag mp-tag-you';
+        youBadge.textContent = 'YOU';
+        left.appendChild(youBadge);
+      }
+      if (player.id === room.hostId) {
+        const hostBadge = document.createElement('span');
+        hostBadge.className = 'mp-tag mp-tag-host';
+        hostBadge.textContent = 'HOST';
+        left.appendChild(hostBadge);
+      }
+
+      const right = document.createElement('div');
+      right.className = 'mp-roster-right';
+
+      const skillBadge = document.createElement('span');
+      skillBadge.className = 'mp-tag mp-tag-skill';
+      skillBadge.textContent = SKILLS_CATALOG[player.skillId]?.name ?? player.skillId;
+
+      const statusBadge = document.createElement('span');
+      if (player.id === room.hostId) {
+        statusBadge.className = 'mp-tag mp-tag-ready';
+        statusBadge.textContent = 'HOST READY';
+      } else {
+        statusBadge.className = player.ready ? 'mp-tag mp-tag-ready' : 'mp-tag mp-tag-wait';
+        statusBadge.textContent = player.ready ? 'READY' : 'WAITING';
+      }
+
+      right.append(skillBadge, statusBadge);
+      row.append(left, right);
+      this.mpLobbyRosterEl.appendChild(row);
+    }
+
+    for (const [colorId, btn] of this.mpColorBtns) {
+      btn.classList.toggle('active', localMember?.colorId === colorId);
+    }
+    for (const [skillId, btn] of this.mpSkillBtns) {
+      btn.classList.toggle('active', localMember?.skillId === skillId);
+    }
+    for (const [fare, btn] of this.mpFareBtns) {
+      btn.classList.toggle('active', room.fareTarget === fare);
+    }
+
+    this.mpFareHostWrapEl.classList.toggle('hidden', !isHost);
+    this.mpFareReadonlyEl.classList.toggle('hidden', isHost);
+    this.mpFareReadonlyEl.textContent = `TARGET: ${room.fareTarget} FARES (HOST SETS)`;
+
+    this.mpReadyBtn.classList.toggle('hidden', isHost);
+    this.mpStartBtn.classList.toggle('hidden', !isHost);
+
+    if (isHost) {
+      const hasEnoughPlayers = room.players.length >= 2;
+      const allGuestsReady = room.players.every((p) => p.id === room.hostId || p.ready);
+      const canStart = hasEnoughPlayers && allGuestsReady;
+      this.mpStartBtn.disabled = !canStart;
+      if (!hasEnoughPlayers) {
+        this.mpLobbyHintEl.textContent = 'Share the room code or invite link — need at least 2 riders to start.';
+      } else if (!allGuestsReady) {
+        this.mpLobbyHintEl.textContent = 'Waiting for all guests to click READY UP.';
+      } else {
+        this.mpLobbyHintEl.textContent = `All ${room.players.length} riders ready! Click START MATCH to drop in.`;
+      }
+    } else {
+      const ready = Boolean(localMember?.ready);
+      this.mpReadyBtn.textContent = ready ? 'CANCEL READY' : 'READY UP';
+      this.mpReadyBtn.classList.toggle('t-btn-jade', !ready);
+      this.mpLobbyHintEl.textContent = ready
+        ? 'You are ready! Waiting for the host to launch.'
+        : 'Pick your paint & skill, then press READY UP.';
+    }
+
+    const note = notice?.trim() ?? '';
+    this.mpLobbyNoticeEl.textContent = note;
+    this.mpLobbyNoticeEl.classList.toggle('hidden', note.length === 0);
+  }
+
+  syncRemoteNameplates(plates: RemoteNameplateData[]): void {
+    const activeIds = new Set<string>();
+    for (const plate of plates) {
+      activeIds.add(plate.id);
+      let el = this.nameplatePool.get(plate.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'mp-nameplate';
+        const dot = document.createElement('span');
+        dot.className = 'mp-np-dot';
+        const text = document.createElement('span');
+        text.className = 'mp-np-name';
+        el.append(dot, text);
+        this.mpNameplateLayerEl.appendChild(el);
+        this.nameplatePool.set(plate.id, el);
+      }
+
+      const dot = el.firstElementChild as HTMLElement;
+      const nameEl = el.lastElementChild as HTMLElement;
+      dot.style.backgroundColor = plate.colorCss;
+      if (nameEl.textContent !== plate.name) {
+        nameEl.textContent = plate.name;
+      }
+      el.style.transform = `translate3d(${Math.round(plate.x)}px, ${Math.round(plate.y)}px, 0) translate(-50%, -100%)`;
+      el.style.opacity = plate.distance > 110 ? '0.68' : '1';
+    }
+
+    for (const [id, el] of this.nameplatePool) {
+      if (!activeIds.has(id)) {
+        el.remove();
+        this.nameplatePool.delete(id);
+      }
+    }
   }
 
   getTouchInput(): TouchInputSnapshot {
@@ -1148,6 +1743,8 @@ export class UIManager {
     this.currentState = state;
     this.landingEl.classList.toggle('hidden', state !== 'landing');
     this.setupEl.classList.toggle('hidden', state !== 'setup');
+    this.mpEntryEl.classList.toggle('hidden', state !== 'mp_entry');
+    this.mpLobbyEl.classList.toggle('hidden', state !== 'mp_lobby');
     this.guideEl.classList.toggle('hidden', state !== 'guide');
     this.settingsEl.classList.toggle('hidden', state !== 'settings');
     this.pauseEl.classList.toggle('hidden', state !== 'paused');
@@ -1156,6 +1753,7 @@ export class UIManager {
     const inRun = state === 'playing' || state === 'paused';
     this.hudEl.classList.toggle('hidden', !inRun);
     this.copHpLayerEl.classList.toggle('hidden', state !== 'playing');
+    this.mpNameplateLayerEl.classList.toggle('hidden', !inRun || this.sessionMode !== 'multiplayer');
     this.floatingLayerEl.classList.toggle('hidden', !inRun);
 
     const isMobile = this.currentSettings?.platformMode === 'mobile';
@@ -1167,6 +1765,10 @@ export class UIManager {
       this.driftCashLockUntil = 0;
       this.driftCalloutEl.classList.add('hidden');
       this.driftCalloutEl.classList.remove('pop-rank', 'is-cashin');
+    }
+
+    if (this.sessionMode !== 'multiplayer' || !inRun) {
+      this.syncRemoteNameplates([]);
     }
 
     if (state === 'gameover' && stats) {
@@ -1221,6 +1823,92 @@ export class UIManager {
     const sub = this.q('#go-sub');
     const grid = this.q('#go-stats');
 
+    const mm = String(Math.floor(stats.survivalTime / 60)).padStart(2, '0');
+    const ss = String(Math.floor(stats.survivalTime % 60)).padStart(2, '0');
+
+    if (stats.isMultiplayer && stats.mpStandings) {
+      const targetFares = stats.mpTargetFares ?? this.mpFareTarget;
+      const isWinner =
+        Boolean(stats.mpLocalPlayerId) && stats.mpWinnerId === stats.mpLocalPlayerId;
+      const winner = stats.mpStandings.find((s) => s.id === stats.mpWinnerId);
+      const winnerName = winner?.name ?? 'RIDER';
+
+      kicker.textContent =
+        stats.mpReason === 'opponents_left'
+          ? `FORFEIT WIN · TARGET ${targetFares} FARES`
+          : `RACE COMPLETE · TARGET ${targetFares} FARES`;
+      headline.textContent = isWinner ? 'YOU WIN!' : `${winnerName.toUpperCase()} WINS!`;
+      headline.className = isWinner ? 'go-headline win' : 'go-headline lose';
+      sub.textContent =
+        stats.mpReason === 'opponents_left'
+          ? 'All rivals disconnected or left the room.'
+          : `${winnerName} hit ${targetFares} completed fares first.`;
+
+      this.goMpStandingsEl.innerHTML = '';
+      this.goMpStandingsEl.classList.remove('hidden');
+      for (const s of stats.mpStandings) {
+        const color = getColorOption(s.colorId);
+        const row = document.createElement('div');
+        row.className = 'mp-standing-row';
+        if (s.id === stats.mpLocalPlayerId) row.classList.add('is-you');
+        if (s.id === stats.mpWinnerId) row.classList.add('is-winner');
+
+        const rank = document.createElement('span');
+        rank.className = 'mp-st-rank';
+        rank.textContent = `#${s.rank}`;
+
+        const chip = document.createElement('span');
+        chip.className = 'mp-roster-color';
+        chip.style.backgroundColor = color.cssHex;
+
+        const name = document.createElement('strong');
+        name.className = 'mp-st-name';
+        name.textContent = s.name;
+
+        row.append(rank, chip, name);
+
+        if (s.id === stats.mpLocalPlayerId) {
+          const youTag = document.createElement('span');
+          youTag.className = 'mp-tag mp-tag-you';
+          youTag.textContent = 'YOU';
+          row.appendChild(youTag);
+        }
+        if (!s.connected) {
+          const dcTag = document.createElement('span');
+          dcTag.className = 'mp-tag';
+          dcTag.textContent = 'LEFT';
+          row.appendChild(dcTag);
+        }
+
+        const fares = document.createElement('span');
+        fares.className = 'mp-st-fares';
+        fares.textContent = `${s.faresDone}/${targetFares} FARES`;
+
+        const pts = document.createElement('strong');
+        pts.className = 'mp-st-score';
+        pts.textContent = `${Math.floor(s.score).toLocaleString()} PTS`;
+
+        row.append(fares, pts);
+        this.goMpStandingsEl.appendChild(row);
+      }
+
+      grid.innerHTML = `
+        <div class="stat-cell"><span>YOUR SCORE</span><strong>${Math.floor(stats.score).toLocaleString()}</strong></div>
+        <div class="stat-cell"><span>MATCH TIME</span><strong>${mm}:${ss}</strong></div>
+        <div class="stat-cell"><span>YOUR FARES</span><strong>${stats.faresDone}/${targetFares}</strong></div>
+        <div class="stat-cell"><span>BEST DRIFT</span><strong>+${Math.floor(stats.bestDrift)}</strong></div>
+      `;
+
+      this.goRetryBtn.textContent = 'BACK TO LOBBY';
+      this.goHomeBtn.textContent = 'LEAVE ROOM';
+      return;
+    }
+
+    this.goMpStandingsEl.innerHTML = '';
+    this.goMpStandingsEl.classList.add('hidden');
+    this.goRetryBtn.textContent = 'PLAY AGAIN';
+    this.goHomeBtn.textContent = 'BACK TO HOME';
+
     if (stats.reason === 'survived') {
       kicker.textContent = 'EXTRACTION COMPLETE';
       headline.textContent = 'SURVIVED!';
@@ -1248,8 +1936,6 @@ export class UIManager {
       sub.textContent = 'Surrounded! Use Drift Boosts, Skills, or Road Items to break free.';
     }
 
-    const mm = String(Math.floor(stats.survivalTime / 60)).padStart(2, '0');
-    const ss = String(Math.floor(stats.survivalTime % 60)).padStart(2, '0');
     const fareVal =
       stats.faresRequired > 0
         ? `${stats.faresDone}/${stats.faresRequired}`
@@ -1275,7 +1961,8 @@ export class UIManager {
     hasPassenger: boolean,
     world: TownWorld,
     cops: PoliceUnit[],
-    activeObjective: { x: number; z: number; isDropoff: boolean } | null,
+    activeObjective: RadarObjectiveMarker | RadarObjectiveMarker[] | null,
+    rivals: RivalRadarMarker[] = [],
   ): void {
     this.displayedScore += (this.targetScore - this.displayedScore) * 0.22;
     this.scoreValEl.textContent = Math.round(this.displayedScore).toLocaleString();
@@ -1285,7 +1972,10 @@ export class UIManager {
     this.timeValEl.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     this.timeValEl.classList.toggle(
       'urgent',
-      this.currentSettings?.selectedMode === 'survival' && clockSeconds <= 15 && clockSeconds > 0,
+      this.sessionMode === 'solo' &&
+        this.currentSettings?.selectedMode === 'survival' &&
+        clockSeconds <= 15 &&
+        clockSeconds > 0,
     );
 
     const kmh = Math.round(Math.abs(speedMs) * 3.6);
@@ -1294,9 +1984,16 @@ export class UIManager {
     const leanDeg = Math.round((rollAngle * 180) / Math.PI);
     this.balanceSubEl.textContent = hasPassenger
       ? `PASSENGER ON BOARD (${leanDeg >= 0 ? '+' : ''}${leanDeg}°)`
-      : 'EMPTY SIDECAR';
+      : this.sessionMode === 'multiplayer'
+        ? `FIRST TO ${this.mpFareTarget} FARES (${rivals.length + 1} RIDERS)`
+        : 'EMPTY SIDECAR';
 
-    this.drawCenteredRadar(playerX, playerZ, playerYaw, world, cops, activeObjective);
+    const objectiveList = Array.isArray(activeObjective)
+      ? activeObjective
+      : activeObjective
+        ? [activeObjective]
+        : [];
+    this.drawCenteredRadar(playerX, playerZ, playerYaw, world, cops, objectiveList, rivals);
   }
 
   private drawCenteredRadar(
@@ -1305,7 +2002,8 @@ export class UIManager {
     playerYaw: number,
     world: TownWorld,
     cops: PoliceUnit[],
-    activeObjective: { x: number; z: number; isDropoff: boolean } | null,
+    activeObjectives: RadarObjectiveMarker[],
+    rivals: RivalRadarMarker[],
   ): void {
     const ctx = this.minimapCtx;
     const size = this.minimapCanvas.width;
@@ -1512,11 +2210,11 @@ export class UIManager {
       ctx.stroke();
     }
 
-    // 6. Active Pickup (Person icon) / Dropoff (Flag icon) inside radar
-    if (activeObjective) {
-      const [ox, oy] = toRadar(activeObjective.x, activeObjective.z);
+    // 6. Active Pickups (Person icon) / Dropoff (Flag icon) inside radar
+    for (const obj of activeObjectives) {
+      const [ox, oy] = toRadar(obj.x, obj.z);
       if (Math.hypot(ox - half, oy - half) <= radius - 4) {
-        if (activeObjective.isDropoff) {
+        if (obj.isDropoff) {
           drawFlagPin(ox, oy, 8);
         } else {
           drawPersonPin(ox, oy, 8);
@@ -1549,18 +2247,62 @@ export class UIManager {
       }
     }
 
+    // 8. Remote Multiplayer Rivals inside radar
+    for (const rival of rivals) {
+      const [rx, ry] = toRadar(rival.x, rival.z);
+      if (Math.hypot(rx - half, ry - half) > radius - 3) continue;
+      ctx.save();
+      ctx.globalAlpha = rival.invisible ? 0.35 : 1;
+      ctx.translate(rx, ry);
+      ctx.rotate(playerYaw - rival.yaw);
+      ctx.fillStyle = rival.colorCss;
+      ctx.strokeStyle = '#090706';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, -6);
+      ctx.lineTo(4.4, 4.5);
+      ctx.lineTo(0, 2);
+      ctx.lineTo(-4.4, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.restore();
 
-    // Rim directional markers for off-radar objective / extraction
-    if (activeObjective) {
-      const [ox, oy] = toRadar(activeObjective.x, activeObjective.z);
+    // Rim indicators for off-radar rivals
+    for (const rival of rivals) {
+      const [rx, ry] = toRadar(rival.x, rival.z);
+      const dx = rx - half;
+      const dy = ry - half;
+      if (Math.hypot(dx, dy) > radius - 3) {
+        const ang = Math.atan2(dy, dx);
+        const mx = half + Math.cos(ang) * (radius - 3);
+        const my = half + Math.sin(ang) * (radius - 3);
+        ctx.save();
+        ctx.globalAlpha = rival.invisible ? 0.4 : 1;
+        ctx.fillStyle = rival.colorCss;
+        ctx.strokeStyle = '#090706';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Rim directional markers for off-radar objectives / extraction
+    for (const obj of activeObjectives) {
+      const [ox, oy] = toRadar(obj.x, obj.z);
       const dx = ox - half;
       const dy = oy - half;
       if (Math.hypot(dx, dy) > radius - 4) {
         const ang = Math.atan2(dy, dx);
         const mx = half + Math.cos(ang) * (radius - 3);
         const my = half + Math.sin(ang) * (radius - 3);
-        if (activeObjective.isDropoff) {
+        if (obj.isDropoff) {
           drawFlagPin(mx, my, 6.2);
         } else {
           drawPersonPin(mx, my, 6.2);

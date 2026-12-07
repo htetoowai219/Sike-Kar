@@ -3,18 +3,47 @@ import * as THREE from 'three';
 export type GameState =
   | 'landing'
   | 'setup'
+  | 'mp_entry'
+  | 'mp_lobby'
   | 'guide'
   | 'settings'
   | 'playing'
   | 'paused'
   | 'gameover';
 
+export type SessionMode = 'solo' | 'multiplayer';
+
+export interface RivalRadarMarker {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  colorCss: string;
+  invisible: boolean;
+}
+
+export interface RadarObjectiveMarker {
+  x: number;
+  z: number;
+  isDropoff: boolean;
+}
+
+export interface RemoteNameplateData {
+  id: string;
+  name: string;
+  colorCss: string;
+  x: number;
+  y: number;
+  distance: number;
+}
+
 export type GameOverReason =
   | 'busted'
   | 'wrecked'
   | 'survived'
   | 'out_of_bounds'
-  | 'quota_missed';
+  | 'quota_missed'
+  | 'mp_match_over';
 
 export type GameMode = 'infinite' | 'survival';
 export type SurvivalDurationSec = 60 | 180 | 300; // 1m (default), 3m, 5m
