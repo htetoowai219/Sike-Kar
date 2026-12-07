@@ -10,6 +10,7 @@ import { TownWorld } from '../world/TownWorld';
 import { SikeKarController } from '../physics/SikeKarController';
 import { EffectsManager } from '../fx/EffectsManager';
 import { SoundEngine } from '../audio/SoundEngine';
+import type { PoliceUnitSnapshot } from '../shared/protocol';
 
 export interface PoliceUnit {
   mesh: THREE.Group;
@@ -144,6 +145,7 @@ export class PoliceManager {
   private sirenFlashTimer = 0;
   private pursuitStarted = false;
   private readonly tmpFwd = new THREE.Vector3();
+  private readonly mpTargets = new Map<number, { x: number; y: number; z: number; yaw: number; speed: number }>();
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -164,8 +166,108 @@ export class PoliceManager {
     this.copsDestroyed = 0;
     this.bustedProgress = 0;
     this.pursuitStarted = false;
+    this.mpTargets.clear();
     this.bus.emit('heatChanged', { heat: 1 });
     this.bus.emit('bustedChanged', { progress: 0 });
+  }
+
+  syncMultiplayerState(
+    dt: number,
+    snapshots: PoliceUnitSnapshot[],
+    heatLevel: number,
+    localPlayerPos: THREE.Vector3,
+    bustedProgress: number,
+  ): { nearestDist: number; nearestActiveDist: number } {
+    this.heatLevel = heatLevel;
+    this.bustedProgress = bustedProgress;
+    this.sirenFlashTimer += dt;
+    const redBright = Math.floor(this.sirenFlashTimer * 7) % 2 === 0;
+
+    while (this.units.length < snapshots.length) {
+      const k = this.units.length;
+      const snap = snapshots[k];
+      this.spawnUnit(new THREE.Vector3(snap.x, snap.y, snap.z), k);
+    }
+
+    let nearestDist = Infinity;
+    let nearestActiveDist = Infinity;
+
+    for (let i = 0; i < snapshots.length; i++) {
+      const snap = snapshots[i];
+      const cop = this.units[i];
+      if (!cop) continue;
+
+      const wasDestroyed = cop.destroyed;
+      cop.hp = snap.hp;
+      cop.maxHp = snap.maxHp;
+      cop.destroyed = snap.destroyed;
+      cop.isChasing = snap.isChasing;
+      cop.stunTimer = snap.stunned ? 1.0 : 0;
+      cop.speed = snap.speed;
+
+      this.mpTargets.set(snap.id, {
+        x: snap.x,
+        y: snap.y,
+        z: snap.z,
+        yaw: snap.yaw,
+        speed: snap.speed,
+      });
+
+      const target = this.mpTargets.get(snap.id)!;
+      const jumpDist = Math.hypot(target.x - cop.pos.x, target.z - cop.pos.z);
+      if (wasDestroyed && !cop.destroyed) {
+        cop.pos.set(target.x, target.y, target.z);
+        cop.yaw = target.yaw;
+      } else if (jumpDist > 14) {
+        cop.pos.set(target.x, target.y, target.z);
+        cop.yaw = target.yaw;
+      } else {
+        const blend = Math.min(1, dt * 15);
+        cop.pos.x = THREE.MathUtils.lerp(cop.pos.x, target.x, blend);
+        cop.pos.y = THREE.MathUtils.lerp(cop.pos.y, target.y, blend);
+        cop.pos.z = THREE.MathUtils.lerp(cop.pos.z, target.z, blend);
+        const yawDiff = normalizeAngle(target.yaw - cop.yaw);
+        cop.yaw = normalizeAngle(cop.yaw + yawDiff * blend);
+      }
+
+      cop.mesh.visible = !cop.destroyed;
+      cop.mesh.position.copy(cop.pos);
+      cop.mesh.rotation.y = cop.yaw;
+
+      const highIntensity = cop.isChasing ? 2.4 : 0.45;
+      const lowIntensity = cop.isChasing ? 0.15 : 0.08;
+      (cop.redBeacon.material as THREE.MeshStandardMaterial).emissiveIntensity = redBright
+        ? highIntensity
+        : lowIntensity;
+      (cop.blueBeacon.material as THREE.MeshStandardMaterial).emissiveIntensity = redBright
+        ? lowIntensity
+        : highIntensity;
+
+      if (!cop.destroyed) {
+        for (const w of cop.wheels) {
+          w.rotation.x -= (cop.speed / 0.36) * dt;
+        }
+        if (cop.stunTimer > 0) {
+          cop.smokeAccum += dt;
+          if (cop.smokeAccum >= 0.08) {
+            cop.smokeAccum = 0;
+            this.fx.spawnSmoke(cop.pos);
+          }
+        }
+        const dist = cop.pos.distanceTo(localPlayerPos);
+        if (cop.isChasing && dist < nearestDist) nearestDist = dist;
+        if (Math.abs(localPlayerPos.y - cop.pos.y) < 1.6 && (cop.isChasing || dist < 15) && dist < nearestActiveDist) {
+          nearestActiveDist = dist;
+        }
+      }
+    }
+
+    for (let i = snapshots.length; i < this.units.length; i++) {
+      this.units[i].mesh.visible = false;
+      this.units[i].destroyed = true;
+    }
+
+    return { nearestDist, nearestActiveDist };
   }
 
   private getClaimedPatrolIds(excludeCop?: PoliceUnit): Set<number> {

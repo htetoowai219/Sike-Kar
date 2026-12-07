@@ -12,12 +12,15 @@ import {
   MobileControlScheme,
   PlatformMode,
   SKILLS_CATALOG,
+  SessionMode,
   SkillId,
   SurvivalDurationSec,
+  WORLD_HALF_SIZE,
   requiredFaresForDuration,
 } from './types';
 import { SoundEngine } from './audio/SoundEngine';
 import { SikeKarMesh } from './entities/SikeKarMesh';
+import { RemotePlayerManager } from './entities/RemotePlayerManager';
 import { TownWorld } from './world/TownWorld';
 import { SikeKarController } from './physics/SikeKarController';
 import { EffectsManager } from './fx/EffectsManager';
@@ -26,9 +29,43 @@ import { PoliceManager } from './entities/PoliceManager';
 import { SkillManager } from './skills/SkillManager';
 import { ObjectiveManager } from './gameplay/ObjectiveManager';
 import { ItemManager } from './gameplay/ItemManager';
+import { MultiplayerClient } from './net/MultiplayerClient';
+import {
+  MP_DRIFT_SCORE_REPORT_MAX,
+  MP_RESPAWN_COOLDOWN_MS,
+  POSE_BROADCAST_INTERVAL_MS,
+  PoliceUnitSnapshot,
+  RaceStateSnapshot,
+  RoomSnapshot,
+  SIKE_KAR_COLORS,
+  SpawnPoint,
+  WreckReason,
+  getColorOption,
+  normalizeRoomCode,
+  sanitizeDisplayName,
+} from './shared/protocol';
 import { CopHpBarData, UIManager } from './ui/UIManager';
 
 const SETTINGS_STORAGE_KEY = 'sike_kar_settings_v3';
+const MP_NAME_STORAGE_KEY = 'sike_kar_mp_name';
+
+function loadSavedMpName(): string {
+  try {
+    return sanitizeDisplayName(window.localStorage.getItem(MP_NAME_STORAGE_KEY));
+  } catch {
+    return 'Rider';
+  }
+}
+
+function saveMpName(name: string): string {
+  const clean = sanitizeDisplayName(name);
+  try {
+    window.localStorage.setItem(MP_NAME_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage errors
+  }
+  return clean;
+}
 
 function detectDefaultPlatform(): PlatformMode {
   if (window.matchMedia?.('(pointer: coarse)').matches) return 'mobile';
@@ -107,11 +144,29 @@ class SikeKarGame {
   private readonly skills: SkillManager;
   private readonly objectives: ObjectiveManager;
   private readonly items: ItemManager;
+  private readonly remotePlayers = new RemotePlayerManager();
+  private readonly mp = new MultiplayerClient();
   private readonly ui: UIManager;
 
   private state: GameState = 'landing';
+  private sessionMode: SessionMode = 'solo';
   private guideReturnState: 'landing' | 'paused' = 'landing';
+  private settingsReturnState: 'landing' | 'paused' = 'landing';
   private settings: GameSettings = loadSavedSettings();
+  private mpName = loadSavedMpName();
+  private mpColorId = SIKE_KAR_COLORS[0].id;
+  private bellSeq = 0;
+  private lastPoseSentMs = 0;
+  private mpRespawning = false;
+  private mpRespawnSecLeft = 0;
+  private mpRespawnReasonLabel = 'WRECKED';
+  private mpSpawnProtectUntilMs = 0;
+  private mpCopsSnapshot: PoliceUnitSnapshot[] = [];
+  private mpHeatLevel = 1;
+  private mpDispatchMsLeft = 15000;
+  private mpBustedProgress = 0;
+  private mpPendingScoreDelta = 0;
+  private lastScoreReportSentMs = 0;
 
   private score = 0;
   private survivalTime = 0;
@@ -175,6 +230,7 @@ class SikeKarGame {
 
     this.sikeKarMesh = new SikeKarMesh();
     this.scene.add(this.sikeKarMesh.root);
+    this.scene.add(this.remotePlayers.group);
 
     this.fx = new EffectsManager(this.scene);
     this.player = new SikeKarController(this.sikeKarMesh, this.bus, this.sound);
@@ -183,8 +239,11 @@ class SikeKarGame {
     this.objectives = new ObjectiveManager(this.scene, this.bus, this.sound);
     this.items = new ItemManager(this.scene, this.bus, this.fx, this.sound);
 
+    this.bindMultiplayerHandlers();
+
     this.ui = new UIManager(uiRootEl, this.bus, {
       onOpenSetup: () => this.openScreen('setup'),
+      onOpenMultiplayer: () => this.openMultiplayerEntry(),
       onOpenGuide: () => {
         this.guideReturnState = this.state === 'paused' ? 'paused' : 'landing';
         this.openScreen('guide');
@@ -198,7 +257,23 @@ class SikeKarGame {
           this.ui.setGameState('landing');
         }
       },
-      onOpenSettings: () => this.openScreen('settings'),
+      onOpenSettings: () => {
+        this.settingsReturnState = 'landing';
+        this.openScreen('settings');
+      },
+      onOpenPauseSettings: () => {
+        this.settingsReturnState = 'paused';
+        this.openScreen('settings');
+      },
+      onCloseSettings: () => {
+        if (this.settingsReturnState === 'paused') {
+          this.state = 'paused';
+          this.ui.setGameState('paused');
+        } else {
+          this.state = 'landing';
+          this.ui.setGameState('landing');
+        }
+      },
       onBackToLanding: () => this.goToLanding(),
       onStartGame: () => this.startGame(),
       onResumeGame: () => this.resumeGame(),
@@ -223,6 +298,37 @@ class SikeKarGame {
       onRingBell: () => {
         this.bellQueued = true;
       },
+      onHostRoom: (name) => this.hostRoom(name),
+      onJoinRoom: (code, name) => this.joinRoom(code, name),
+      onLeaveMpRoom: () => this.leaveMultiplayerRoom(),
+      onUpdateMpName: (name) => {
+        this.mpName = saveMpName(name);
+        this.mp.updateMember({ name: this.mpName });
+      },
+      onSelectMpColor: (colorId) => {
+        this.mpColorId = colorId;
+        this.mp.updateMember({ colorId });
+      },
+      onSelectMpSkill: (skillId) => {
+        this.settings.selectedSkill = skillId;
+        this.saveAndEmitSettings();
+        this.mp.updateMember({ skillId });
+      },
+      onToggleMpReady: () => {
+        const room = this.mp.getRoom();
+        const me = room?.players.find((p) => p.id === this.mp.getPlayerId());
+        if (!me) return;
+        this.mp.updateMember({ ready: !me.ready });
+      },
+      onSetFareTarget: (fareTarget) => {
+        this.mp.setFareTarget(fareTarget);
+      },
+      onStartMpMatch: () => {
+        this.mp.startMatch();
+      },
+      onBackToMpLobby: () => {
+        this.returnToMpLobbyAfterMatch();
+      },
     });
 
     this.sound.setMuted(this.settings.muted);
@@ -231,6 +337,9 @@ class SikeKarGame {
     this.bus.on('scoreChanged', ({ delta }) => {
       if (delta > 0 && this.state === 'playing') {
         this.score += delta;
+        if (this.sessionMode === 'multiplayer') {
+          this.mpPendingScoreDelta += delta;
+        }
       }
     });
 
@@ -262,8 +371,18 @@ class SikeKarGame {
     this.bus.emit('settingsChanged', this.settings);
     this.ui.setGameState('landing');
 
+    const inviteRoomCode = normalizeRoomCode(
+      new URLSearchParams(window.location.search).get('room'),
+    );
+    if (inviteRoomCode.length === 4) {
+      this.openMultiplayerEntry(inviteRoomCode);
+    }
+
     window.__SIKE_KAR_DEBUG__ = () => ({
       state: this.state,
+      sessionMode: this.sessionMode,
+      mpRoomCode: this.mp.getRoom()?.code ?? null,
+      mpRivalsCount: this.remotePlayers.getRadarMarkers().length,
       fps: Math.round(this.fps),
       mode: this.settings.selectedMode,
       survivalDuration: this.settings.survivalDuration,
@@ -282,6 +401,9 @@ class SikeKarGame {
         chasing: u.isChasing,
       })),
       bustedProgress: Number(this.police.bustedProgress.toFixed(1)),
+      mpHeatLevel: this.mpHeatLevel,
+      mpDispatchSecLeft: Number((this.mpDispatchMsLeft / 1000).toFixed(2)),
+      mpCopsCount: this.mpCopsSnapshot.length,
       tarPuddles: this.world.tarPuddles.length,
       landmarksCount: this.world.landmarks.length,
       fare: { ...this.latestFareHud, quotaMet: this.objectives.isQuotaMet() },
@@ -345,6 +467,9 @@ class SikeKarGame {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
       this.sound.unlock();
       if (e.repeat) return;
 
@@ -379,26 +504,645 @@ class SikeKarGame {
     });
   }
 
-  private openScreen(screen: 'setup' | 'guide' | 'settings'): void {
+  private openScreen(screen: 'setup' | 'guide' | 'settings' | 'mp_entry' | 'mp_lobby'): void {
     this.state = screen;
     this.ui.setGameState(screen);
   }
 
+  private bindMultiplayerHandlers(): void {
+    this.mp.setHandlers({
+      onRoomJoined: (playerId, room) => {
+        const me = room.players.find((p) => p.id === playerId);
+        if (me) {
+          this.mpColorId = me.colorId;
+          this.settings.selectedSkill = me.skillId;
+          this.saveAndEmitSettings();
+        }
+        this.ui.setMpEntryState({ connecting: false, error: null });
+        this.state = 'mp_lobby';
+        this.ui.setGameState('mp_lobby');
+        this.ui.renderMpLobby(room, playerId);
+      },
+      onRoomUpdated: (room) => {
+        const localId = this.mp.getPlayerId();
+        const me = room.players.find((p) => p.id === localId);
+        if (me) {
+          this.mpColorId = me.colorId;
+        }
+        if (this.state === 'mp_lobby') {
+          this.ui.renderMpLobby(room, localId);
+        } else if (
+          this.sessionMode === 'multiplayer' &&
+          (this.state === 'playing' || this.state === 'paused')
+        ) {
+          this.remotePlayers.syncRoomMembers(room.players, localId);
+        }
+      },
+      onHostChanged: (hostId) => {
+        const localId = this.mp.getPlayerId();
+        const room = this.mp.getRoom();
+        if (this.state === 'mp_lobby' && room) {
+          const note =
+            hostId === localId ? 'Previous host left — you are now the Host.' : null;
+          this.ui.renderMpLobby(room, localId, note);
+        } else if (this.sessionMode === 'multiplayer') {
+          this.bus.emit('popup', {
+            text: hostId === localId ? 'YOU ARE NOW HOST!' : 'HOST MIGRATED',
+            tone: 'gold',
+          });
+        }
+      },
+      onPlayerLeft: (playerId, reason) => {
+        this.remotePlayers.removePlayer(playerId);
+        if (
+          this.sessionMode === 'multiplayer' &&
+          (this.state === 'playing' || this.state === 'paused')
+        ) {
+          this.bus.emit('popup', {
+            text: reason === 'left' ? 'A RIDER LEFT THE ROOM' : 'A RIDER DISCONNECTED',
+            tone: 'gold',
+          });
+        }
+      },
+      onMatchStarted: (room, spawns, raceState) => {
+        this.startMultiplayerMatch(room, spawns, raceState);
+      },
+      onWorldState: (_serverTime, poses, cops) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        this.remotePlayers.pushWorldState(
+          poses,
+          this.mp.getPlayerId(),
+          this.player.position,
+          this.sound,
+        );
+        this.mpCopsSnapshot = cops;
+      },
+      onRaceState: (raceState) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        this.applyRaceStateSnapshot(raceState);
+      },
+      onFareAssigned: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        this.objectives.setAssignedDropoff(msg.dropoffSpotIndex, this.player);
+      },
+      onFareDelivered: (msg) => {
+        if (this.sessionMode !== 'multiplayer') return;
+        this.objectives.onMpFareDelivered(msg.faresDone, msg.bonusScore, this.player);
+        this.skills.reduceCooldownByFraction(0.25);
+        this.score += msg.bonusScore;
+        this.bus.emit('scoreChanged', { score: this.score, delta: 0 });
+      },
+      onCrateGranted: (msg) => {
+        if (this.sessionMode !== 'multiplayer') return;
+        this.items.setMpInventory(msg.itemId, msg.ammo, true);
+      },
+      onItemInventory: (msg) => {
+        if (this.sessionMode !== 'multiplayer') return;
+        this.items.setMpInventory(msg.itemId, msg.ammo, false);
+      },
+      onItemUsed: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        const isLocalOrigin = localId !== null && msg.playerId === localId;
+        const originPoseFn = isLocalOrigin
+          ? () => ({
+              x: this.player.position.x,
+              y: this.player.position.y,
+              z: this.player.position.z,
+              yaw: this.player.yaw,
+            })
+          : () => this.remotePlayers.getRivalPose(msg.playerId);
+        this.items.spawnRemoteItemFx(
+          msg.itemId,
+          msg.x,
+          msg.y,
+          msg.z,
+          msg.yaw,
+          this.world,
+          this.player,
+          (trauma) => this.chaseCam.addTrauma(trauma),
+          isLocalOrigin,
+          originPoseFn,
+        );
+      },
+      onSkillUsed: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.playerId === localId) return;
+        const pos = new THREE.Vector3(msg.x, msg.y, msg.z);
+        const dist = pos.distanceTo(this.player.position);
+        if (msg.action === 'boom' && dist <= 55) {
+          this.fx.spawnBoostBurst(pos, true);
+          this.sound.playExplosionBoom();
+          if (dist < 14) this.chaseCam.addTrauma(0.32);
+        } else if (msg.action === 'jump' && dist <= 40) {
+          this.fx.spawnBoostBurst(pos, false);
+          this.sound.playJump();
+        }
+      },
+      onTarSpawned: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.ownerId === localId) return;
+        this.world.spawnTarPuddle(msg.x, msg.z, 0);
+      },
+      onPlayerHit: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.targetId === localId) {
+          const applied = this.player.applyMpSabotageHit(
+            msg.impulseX,
+            msg.impulseZ,
+            msg.damage,
+            msg.slowSec,
+            msg.source === 'jammer' ? 0.4 : 0.45,
+            msg.source === 'jammer',
+          );
+          if (applied) {
+            this.fx.spawnImpactBurst(this.player.position, 14);
+            this.chaseCam.addTrauma(0.45);
+            if (msg.source === 'jammer') {
+              this.sound.playEmpJammer();
+            } else {
+              this.sound.playImpact(0.85);
+            }
+            this.bus.emit('popup', { text: msg.label, tone: 'danger' });
+          }
+          return;
+        }
+
+        const rivalPos = this.remotePlayers.getRivalPosition(msg.targetId);
+        if (rivalPos && rivalPos.distanceTo(this.player.position) <= 55) {
+          this.fx.spawnImpactBurst(rivalPos, 14);
+          this.bus.emit('floatingText', {
+            worldPos: rivalPos.clone().add(new THREE.Vector3(0, 2.0, 0)),
+            text: `-${Math.round(msg.damage)}`,
+            kind: 'damage',
+          });
+        }
+        if (localId && msg.attackerId === localId) {
+          this.sound.playImpact(0.7);
+          this.chaseCam.addTrauma(0.25);
+          this.bus.emit('popup', {
+            text: `${msg.label} -${Math.round(msg.damage)}`,
+            tone: 'gold',
+          });
+        }
+      },
+      onPlayerBusted: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.playerId === localId) {
+          if (this.mpRespawning) return;
+          this.mpRespawning = true;
+          this.mpRespawnSecLeft = MP_RESPAWN_COOLDOWN_MS / 1000;
+          this.mpRespawnReasonLabel = 'BUSTED';
+          this.mpBustedProgress = 0;
+          this.bus.emit('bustedChanged', { progress: 0 });
+          this.player.setWreckedLocked(true);
+          this.skills.cancelActiveOnWreck(this.player);
+          this.items.clearMpPendingUse();
+          this.objectives.dropMpPassengerOnWreck(this.player);
+          this.ui.setMpRespawnBanner(true, this.mpRespawnReasonLabel, this.mpRespawnSecLeft);
+          this.fx.spawnImpactBurst(this.player.position, 18);
+          this.chaseCam.addTrauma(0.55);
+          this.bus.emit('popup', { text: 'BUSTED! RESPAWNING IN 3s', tone: 'danger' });
+        } else {
+          this.bus.emit('popup', { text: 'RIVAL BUSTED BY POLICE!', tone: 'gold' });
+        }
+      },
+      onPoliceEvent: (msg) => {
+        if (
+          this.sessionMode !== 'multiplayer' ||
+          (this.state !== 'playing' && this.state !== 'paused')
+        ) {
+          return;
+        }
+        this.mpHeatLevel = msg.heatLevel;
+        this.peakHeat = Math.max(this.peakHeat, msg.heatLevel);
+        this.bus.emit('heatChanged', { heat: msg.heatLevel });
+        const localId = this.mp.getPlayerId();
+        if (msg.kind === 'dispatched') {
+          this.mpDispatchMsLeft = 0;
+          this.bus.emit('graceChanged', { waitingForInput: false, graceSeconds: 0 });
+          this.sound.playSirenChirp();
+          this.bus.emit('popup', { text: 'POLICE DISPATCHED!', tone: 'danger' });
+        } else if (msg.kind === 'heat_up') {
+          this.sound.playSirenChirp();
+          this.bus.emit('popup', { text: `HEAT LEVEL ${msg.heatLevel}!`, tone: 'danger' });
+        } else if (msg.kind === 'cop_wrecked') {
+          if (msg.x !== undefined && msg.z !== undefined) {
+            const cPos = new THREE.Vector3(msg.x, 0, msg.z);
+            if (cPos.distanceTo(this.player.position) <= 65) {
+              this.fx.spawnImpactBurst(cPos, 22);
+              this.sound.playExplosionBoom();
+            }
+          }
+          if (localId && msg.byPlayerId === localId) {
+            this.police.copsDestroyed += 1;
+            this.police.copsJuked += 1;
+            this.bus.emit('popup', { text: 'COP WRECKED! +400', tone: 'gold' });
+          }
+        } else if (msg.kind === 'cop_juked') {
+          if (msg.x !== undefined && msg.z !== undefined) {
+            const cPos = new THREE.Vector3(msg.x, 0, msg.z);
+            if (cPos.distanceTo(this.player.position) <= 65) {
+              this.fx.spawnImpactBurst(cPos, 16);
+              this.sound.playJuke();
+            }
+          }
+          if (localId && msg.byPlayerId === localId) {
+            this.police.copsJuked += 1;
+            this.bus.emit('popup', { text: 'COP JUKED! +300', tone: 'gold' });
+          }
+        }
+      },
+      onPlayerRespawned: (msg) => {
+        if (this.sessionMode !== 'multiplayer') return;
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.playerId === localId) {
+          this.mpRespawning = false;
+          this.mpRespawnSecLeft = 0;
+          this.mpBustedProgress = 0;
+          this.bus.emit('bustedChanged', { progress: 0 });
+          this.ui.setMpRespawnBanner(false);
+          this.player.resetAt(msg.x, msg.z, msg.yaw);
+          this.player.clearSabotageEffects();
+          this.items.clearMpPendingUse();
+          this.player.grantSpawnProtection(msg.protectionMs / 1000);
+          this.mpSpawnProtectUntilMs = performance.now() + msg.protectionMs;
+          this.chaseCam.reset(this.player.position, this.player.yaw);
+          this.sound.playPickup();
+          this.bus.emit('popup', { text: 'RESPAWNED · SPAWN SHIELD', tone: 'heal' });
+        }
+      },
+      onMatchEnded: (msg) => {
+        if (this.sessionMode !== 'multiplayer') return;
+        this.mpRespawning = false;
+        this.mpRespawnSecLeft = 0;
+        this.mpBustedProgress = 0;
+        this.mpPendingScoreDelta = 0;
+        this.mpCopsSnapshot = [];
+        this.skills.setMultiplayerHook(null);
+        this.skills.cancelActiveOnWreck(this.player);
+        this.items.clearMpPendingUse();
+        this.police.reset();
+        this.ui.setMpRespawnBanner(false);
+        this.player.setWreckedLocked(false);
+        this.sound.updateContinuous(0.016, 0, 0, 999, false);
+        this.ui.syncCopHealthBars([]);
+        this.ui.syncRemoteNameplates([]);
+        this.remotePlayers.clear();
+
+        const localId = this.mp.getPlayerId();
+        const myStanding = msg.standings.find((s) => s.id === localId);
+        this.state = 'gameover';
+        this.ui.setGameState('gameover', {
+          score: myStanding?.score ?? this.score,
+          survivalTime: msg.durationSec,
+          bestDrift: this.player.bestDriftScore,
+          copsJuked: this.police.copsJuked,
+          peakHeat: this.peakHeat,
+          faresDone: myStanding?.faresDone ?? this.objectives.faresCompleted,
+          faresRequired: msg.fareTarget,
+          mode: 'infinite',
+          reason: 'mp_match_over',
+          isMultiplayer: true,
+          mpReason: msg.reason,
+          mpWinnerId: msg.winnerId,
+          mpLocalPlayerId: localId,
+          mpStandings: msg.standings,
+          mpTargetFares: msg.fareTarget,
+        });
+      },
+      onServerError: (_code, message) => {
+        if (this.state === 'mp_entry') {
+          this.ui.setMpEntryState({ connecting: false, error: message });
+        } else if (this.state === 'mp_lobby') {
+          const room = this.mp.getRoom();
+          if (room) {
+            this.ui.renderMpLobby(room, this.mp.getPlayerId(), message);
+          }
+        }
+      },
+      onDisconnected: (reason) => {
+        this.exitMultiplayerToEntry(reason);
+      },
+    });
+  }
+
+  private openMultiplayerEntry(prefillCode?: string): void {
+    this.sessionMode = 'solo';
+    this.ui.setSessionMode('solo');
+    this.remotePlayers.clear();
+    this.ui.setMpEntryState({
+      defaultName: this.mpName,
+      prefillCode,
+      connecting: false,
+      error: null,
+    });
+    this.openScreen('mp_entry');
+  }
+
+  private async hostRoom(rawName: string): Promise<void> {
+    this.mpName = saveMpName(rawName);
+    this.ui.setMpEntryState({ connecting: true, error: null });
+    try {
+      await this.mp.createRoom(this.mpName, this.mpColorId, this.settings.selectedSkill);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to connect to multiplayer server.';
+      this.ui.setMpEntryState({ connecting: false, error: msg });
+    }
+  }
+
+  private async joinRoom(rawCode: string, rawName: string): Promise<void> {
+    const code = normalizeRoomCode(rawCode);
+    if (code.length !== 4) {
+      this.ui.setMpEntryState({
+        connecting: false,
+        error: 'Enter a 4-letter room code first.',
+      });
+      return;
+    }
+    this.mpName = saveMpName(rawName);
+    this.ui.setMpEntryState({ connecting: true, error: null });
+    try {
+      await this.mp.joinRoom(code, this.mpName, this.mpColorId, this.settings.selectedSkill);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to connect to multiplayer server.';
+      this.ui.setMpEntryState({ connecting: false, error: msg });
+    }
+  }
+
+  private applyRaceStateSnapshot(raceState: RaceStateSnapshot): void {
+    const localId = this.mp.getPlayerId();
+    const room = this.mp.getRoom();
+    const fareTarget = room?.fareTarget ?? 5;
+
+    this.objectives.syncSharedPickups(raceState.pickups);
+    this.items.syncSharedCrates(raceState.crates);
+    this.remotePlayers.syncRaceStates(raceState.players);
+    this.ui.renderMpScoreboard(raceState.players, localId, fareTarget);
+
+    this.mpHeatLevel = raceState.heatLevel;
+    this.peakHeat = Math.max(this.peakHeat, raceState.heatLevel);
+    this.bus.emit('heatChanged', { heat: raceState.heatLevel });
+    this.mpDispatchMsLeft = raceState.policeDispatchMsLeft;
+    this.bus.emit('graceChanged', {
+      waitingForInput: false,
+      graceSeconds: raceState.policeDispatchMsLeft / 1000,
+    });
+
+    const me = localId ? raceState.players.find((p) => p.id === localId) : undefined;
+    if (me) {
+      if (me.score > this.score) {
+        this.score = me.score;
+        this.bus.emit('scoreChanged', { score: this.score, delta: 0 });
+      }
+      if (me.respawning && this.mpRespawning) {
+        this.mpRespawnSecLeft = Math.min(this.mpRespawnSecLeft, me.respawnMsLeft / 1000);
+      }
+      this.mpBustedProgress = me.respawning ? 0 : (me.bustedProgress ?? 0);
+      this.bus.emit('bustedChanged', { progress: this.mpBustedProgress });
+    }
+  }
+
+  private startMultiplayerMatch(
+    room: RoomSnapshot,
+    spawns: Record<string, SpawnPoint>,
+    raceState: RaceStateSnapshot,
+  ): void {
+    this.sound.unlock();
+    const localId = this.mp.getPlayerId();
+    const localPlayer = room.players.find((p) => p.id === localId);
+
+    this.sessionMode = 'multiplayer';
+    this.ui.setSessionMode('multiplayer', room.fareTarget);
+
+    this.score = 0;
+    this.survivalTime = 0;
+    this.survivalScoreAccum = 0;
+    this.peakHeat = 1;
+    this.nearestActiveCopDist = Infinity;
+    this.waitingForInput = false;
+    this.graceTimer = 0;
+    this.bellSeq = 0;
+    this.lastPoseSentMs = 0;
+    this.mpRespawning = false;
+    this.mpRespawnSecLeft = 0;
+    this.mpSpawnProtectUntilMs = 0;
+    this.mpCopsSnapshot = [];
+    this.mpHeatLevel = raceState.heatLevel ?? 1;
+    this.mpDispatchMsLeft = raceState.policeDispatchMsLeft ?? 15000;
+    this.mpBustedProgress = 0;
+    this.mpPendingScoreDelta = 0;
+    this.lastScoreReportSentMs = 0;
+    this.skillQueued = false;
+    this.itemQueued = false;
+    this.interactQueued = false;
+    this.bellQueued = false;
+
+    this.fx.reset();
+    this.world.resetDynamicState();
+    this.police.reset();
+    this.items.resetMultiplayer(raceState.crates);
+    this.objectives.resetMultiplayer(room.fareTarget, raceState.pickups, this.player);
+
+    const skillId = localPlayer?.skillId ?? this.settings.selectedSkill;
+    this.settings.selectedSkill = skillId;
+    this.saveAndEmitSettings();
+    this.skills.reset(skillId);
+    this.skills.setMultiplayerHook((action, x, y, z, yaw) => {
+      this.mp.sendSkillAction(action, x, y, z, yaw);
+    });
+
+    const color = getColorOption(localPlayer?.colorId ?? this.mpColorId);
+    this.sikeKarMesh.setAccentColor(color.frameHex);
+
+    const spawn = (localId ? spawns[localId] : undefined) ?? {
+      slotIndex: 0,
+      x: 0,
+      y: 0,
+      z: 38,
+      yaw: 0,
+    };
+    this.player.resetAt(spawn.x, spawn.z, spawn.yaw);
+    this.remotePlayers.clear();
+    this.remotePlayers.syncRoomMembers(room.players, localId, spawns);
+    this.chaseCam.reset(this.player.position, this.player.yaw);
+    this.ui.resetScoreDisplay();
+    this.ui.syncCopHealthBars([]);
+    this.ui.setMpRespawnBanner(false);
+    this.applyRaceStateSnapshot(raceState);
+
+    this.bus.emit('extractionChanged', { active: false, distMeters: 0, quotaMet: false, faresLeft: 0 });
+    this.bus.emit('perimeterWarning', { active: false, secondsLeft: 5 });
+    this.bus.emit('repairProgress', { active: false, progress: 0 });
+
+    this.state = 'playing';
+    this.ui.setGameState('playing');
+    this.bus.emit('popup', {
+      text: `ROOM ${room.code} · FIRST TO ${room.fareTarget} FARES`,
+      tone: 'gold',
+    });
+    this.sound.playBell();
+    this.sikeKarMesh.triggerBellAnimation();
+  }
+
+  private returnToMpLobbyAfterMatch(): void {
+    const room = this.mp.getRoom();
+    const localId = this.mp.getPlayerId();
+    if (!room || !this.mp.isConnected()) {
+      this.exitMultiplayerToEntry('Disconnected from room.');
+      return;
+    }
+
+    this.mpRespawning = false;
+    this.mpRespawnSecLeft = 0;
+    this.mpSpawnProtectUntilMs = 0;
+    this.mpCopsSnapshot = [];
+    this.mpBustedProgress = 0;
+    this.mpDispatchMsLeft = 0;
+    this.mpPendingScoreDelta = 0;
+    this.lastScoreReportSentMs = 0;
+    this.skills.setMultiplayerHook(null);
+    this.skills.reset(this.settings.selectedSkill);
+    this.police.reset();
+    this.remotePlayers.clear();
+    this.sessionMode = 'solo';
+    this.ui.setSessionMode('solo');
+    this.sikeKarMesh.setAccentColor(0x1e6b4a);
+    this.fx.reset();
+    this.world.resetDynamicState();
+    this.player.reset();
+    this.items.reset('infinite');
+    this.objectives.reset(0, this.player);
+    this.bus.emit('bustedChanged', { progress: 0 });
+    this.ui.syncCopHealthBars([]);
+    this.ui.syncRemoteNameplates([]);
+    this.state = 'mp_lobby';
+    this.ui.setGameState('mp_lobby');
+    this.ui.renderMpLobby(room, localId);
+  }
+
+  private leaveMultiplayerRoom(): void {
+    this.mp.leaveRoom();
+    if (window.location.search.includes('room=')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    this.goToLanding();
+  }
+
+  private exitMultiplayerToEntry(reason: string): void {
+    this.mpRespawning = false;
+    this.mpRespawnSecLeft = 0;
+    this.mpSpawnProtectUntilMs = 0;
+    this.mpCopsSnapshot = [];
+    this.mpBustedProgress = 0;
+    this.mpDispatchMsLeft = 0;
+    this.mpPendingScoreDelta = 0;
+    this.lastScoreReportSentMs = 0;
+    this.skills.setMultiplayerHook(null);
+    this.skills.reset(this.settings.selectedSkill);
+    this.police.reset();
+    this.sound.updateContinuous(0.016, 0, 0, 999, false);
+    this.remotePlayers.clear();
+    this.sessionMode = 'solo';
+    this.ui.setSessionMode('solo');
+    this.sikeKarMesh.setAccentColor(0x1e6b4a);
+    this.fx.reset();
+    this.world.resetDynamicState();
+    this.player.reset();
+    this.items.reset(this.settings.selectedMode);
+    this.objectives.reset(0, this.player);
+    this.bus.emit('bustedChanged', { progress: 0 });
+    this.ui.syncCopHealthBars([]);
+    this.ui.syncRemoteNameplates([]);
+    this.state = 'mp_entry';
+    this.ui.setGameState('mp_entry');
+    this.ui.setMpEntryState({
+      defaultName: this.mpName,
+      connecting: false,
+      error: reason,
+    });
+  }
+
   private goToLanding(): void {
+    this.mpRespawning = false;
+    this.mpRespawnSecLeft = 0;
+    this.mpSpawnProtectUntilMs = 0;
+    this.mp.disconnect();
+    this.remotePlayers.clear();
+    this.sessionMode = 'solo';
+    this.ui.setSessionMode('solo');
+    this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
     this.fx.reset();
     this.world.resetDynamicState();
     this.player.reset();
     this.police.reset();
     this.skills.reset(this.settings.selectedSkill);
+    this.skills.setMultiplayerHook(null);
+    this.mpCopsSnapshot = [];
+    this.mpBustedProgress = 0;
     this.objectives.reset(0, this.player);
     this.items.reset(this.settings.selectedMode);
+    this.items.setCratesVisible(true);
     this.ui.syncCopHealthBars([]);
+    this.ui.syncRemoteNameplates([]);
     this.state = 'landing';
     this.ui.setGameState('landing');
   }
 
   private startGame(): void {
+    this.mpRespawning = false;
+    this.mpRespawnSecLeft = 0;
+    this.mpSpawnProtectUntilMs = 0;
+    this.mp.disconnect();
+    this.remotePlayers.clear();
+    this.sessionMode = 'solo';
+    this.ui.setSessionMode('solo');
+    this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.sound.unlock();
     this.score = 0;
     this.survivalTime = 0;
@@ -424,6 +1168,9 @@ class SikeKarGame {
     this.player.reset();
     this.police.reset();
     this.skills.reset(this.settings.selectedSkill);
+    this.skills.setMultiplayerHook(null);
+    this.mpCopsSnapshot = [];
+    this.mpBustedProgress = 0;
     this.objectives.reset(requiredFares, this.player);
     this.items.reset(this.settings.selectedMode);
     this.chaseCam.reset(this.player.position, this.player.yaw);
@@ -618,8 +1365,10 @@ class SikeKarGame {
     if (
       this.state === 'landing' ||
       this.state === 'setup' ||
+      this.state === 'mp_entry' ||
+      this.state === 'mp_lobby' ||
       this.state === 'guide' ||
-      this.state === 'settings'
+      (this.state === 'settings' && this.sessionMode === 'solo')
     ) {
       this.elapsedTime += rawDt;
       this.world.update(rawDt, this.elapsedTime, this.player.position);
@@ -629,59 +1378,82 @@ class SikeKarGame {
       return;
     }
 
-    if (this.state === 'paused' || this.state === 'gameover') {
+    if (
+      this.state === 'gameover' ||
+      (this.state === 'paused' && this.sessionMode === 'solo')
+    ) {
       this.renderer.render(this.scene, this.chaseCam.camera);
       return;
     }
 
-    const timeScale = this.fx.getTimeScale();
+    const isMp = this.sessionMode === 'multiplayer';
+    const mpOverlayOpen = isMp && (this.state === 'paused' || this.state === 'settings');
+    const timeScale = isMp ? 1 : this.fx.getTimeScale();
     const dt = rawDt * timeScale;
     this.elapsedTime += dt;
 
-    const input = this.sampleInput();
+    const rawInput = mpOverlayOpen
+      ? {
+          throttle: 0,
+          brake: 0,
+          steer: 0,
+          drift: false,
+          lookBack: false,
+          bellPressed: false,
+          skillPressed: false,
+          itemPressed: false,
+          interactPressed: false,
+        }
+      : this.sampleInput();
+    const input = rawInput;
 
-    if (
-      this.waitingForInput &&
-      (input.throttle > 0.05 ||
-        input.brake > 0.05 ||
-        Math.abs(input.steer) > 0.05 ||
-        input.drift ||
-        input.skillPressed ||
-        input.itemPressed ||
-        input.interactPressed)
-    ) {
-      this.waitingForInput = false;
-    }
-
-    if (!this.waitingForInput) {
+    if (isMp) {
       this.survivalTime += rawDt;
-      this.survivalScoreAccum += rawDt * 15;
-      if (this.survivalScoreAccum >= 1) {
-        const whole = Math.floor(this.survivalScoreAccum);
-        this.survivalScoreAccum -= whole;
-        this.score += whole;
-        this.bus.emit('scoreChanged', { score: this.score, delta: 0 });
+    } else {
+      if (
+        this.waitingForInput &&
+        (input.throttle > 0.05 ||
+          input.brake > 0.05 ||
+          Math.abs(input.steer) > 0.05 ||
+          input.drift ||
+          input.skillPressed ||
+          input.itemPressed ||
+          input.interactPressed)
+      ) {
+        this.waitingForInput = false;
       }
 
-      if (this.graceTimer > 0) {
-        this.graceTimer = Math.max(0, this.graceTimer - rawDt);
-        if (this.graceTimer <= 0 && !this.dispatchAnnounced) {
-          this.dispatchAnnounced = true;
-          this.bus.emit('popup', { text: 'POLICE DISPATCHED!', tone: 'danger' });
+      if (!this.waitingForInput) {
+        this.survivalTime += rawDt;
+        this.survivalScoreAccum += rawDt * 15;
+        if (this.survivalScoreAccum >= 1) {
+          const whole = Math.floor(this.survivalScoreAccum);
+          this.survivalScoreAccum -= whole;
+          this.score += whole;
+          this.bus.emit('scoreChanged', { score: this.score, delta: 0 });
+        }
+
+        if (this.graceTimer > 0) {
+          this.graceTimer = Math.max(0, this.graceTimer - rawDt);
+          if (this.graceTimer <= 0 && !this.dispatchAnnounced) {
+            this.dispatchAnnounced = true;
+            this.bus.emit('popup', { text: 'POLICE DISPATCHED!', tone: 'danger' });
+          }
         }
       }
+
+      this.bus.emit('graceChanged', {
+        waitingForInput: this.waitingForInput,
+        graceSeconds: this.graceTimer,
+      });
     }
 
-    this.bus.emit('graceChanged', {
-      waitingForInput: this.waitingForInput,
-      graceSeconds: this.graceTimer,
-    });
-
     if (input.bellPressed) {
+      this.bellSeq += 1;
       this.sound.playBell();
       this.sikeKarMesh.triggerBellAnimation();
     }
-    if (input.skillPressed) {
+    if (input.skillPressed && !this.mpRespawning) {
       this.skills.tryActivate(
         this.player,
         this.police,
@@ -691,15 +1463,21 @@ class SikeKarGame {
       );
     }
     if (input.itemPressed) {
-      this.items.tryUseEquippedItem(this.player, this.police, this.world, (trauma) =>
-        this.chaseCam.addTrauma(trauma),
-      );
+      if (!isMp) {
+        this.items.tryUseEquippedItem(this.player, this.police, this.world, (trauma) =>
+          this.chaseCam.addTrauma(trauma),
+        );
+      } else if (!this.mpRespawning) {
+        this.items.tryUseEquippedItemMp(this.player, this.world, (x, y, z, yaw) => {
+          this.mp.useItem(x, y, z, yaw);
+        });
+      }
     }
 
     const { driftSlipRatio, outOfBounds } = this.player.update(dt, input, this.world, {
       onImpact: (strength, pos) => {
         this.fx.spawnImpactBurst(pos, 10);
-        this.fx.triggerHitStop(55, 0.08);
+        if (!isMp) this.fx.triggerHitStop(55, 0.08);
         this.chaseCam.addTrauma(0.25 + strength * 0.45);
       },
       onDriftSpark: (pos, superTier) => {
@@ -722,7 +1500,7 @@ class SikeKarGame {
         this.chaseCam.addTrauma(0.14);
       },
       onBigDrift: (tier) => {
-        this.fx.triggerHitStop(tier >= 4 ? 42 : 28, 0.14);
+        if (!isMp) this.fx.triggerHitStop(tier >= 4 ? 42 : 28, 0.14);
         this.chaseCam.addTrauma(tier >= 4 ? 0.28 : 0.18);
       },
       onLaphetYayCollected: () => {
@@ -733,19 +1511,55 @@ class SikeKarGame {
       },
     });
 
-    const pursuitActive = !this.waitingForInput && this.graceTimer <= 0;
-    const heatIntervalSec =
-      this.settings.selectedMode === 'survival' ? this.settings.survivalDuration / 5 : 30;
+    if (isMp) {
+      this.player.position.x = THREE.MathUtils.clamp(
+        this.player.position.x,
+        -WORLD_HALF_SIZE,
+        WORLD_HALF_SIZE,
+      );
+      this.player.position.z = THREE.MathUtils.clamp(
+        this.player.position.z,
+        -WORLD_HALF_SIZE,
+        WORLD_HALF_SIZE,
+      );
+    }
 
-    const policeResult = this.police.update(
-      dt,
-      this.player,
-      heatIntervalSec,
-      pursuitActive,
-      this.skills.isInvisible(),
-      (trauma) => this.chaseCam.addTrauma(trauma),
-    );
-    this.nearestActiveCopDist = policeResult.nearestActiveDist;
+    let policeNearestDist = 999;
+    let policeBusted = false;
+    if (!isMp) {
+      const pursuitActive = !this.waitingForInput && this.graceTimer <= 0;
+      const heatIntervalSec =
+        this.settings.selectedMode === 'survival' ? this.settings.survivalDuration / 5 : 30;
+
+      const policeResult = this.police.update(
+        dt,
+        this.player,
+        heatIntervalSec,
+        pursuitActive,
+        this.skills.isInvisible(),
+        (trauma) => this.chaseCam.addTrauma(trauma),
+      );
+      this.nearestActiveCopDist = policeResult.nearestActiveDist;
+      policeNearestDist = policeResult.nearestDist;
+      policeBusted = policeResult.busted;
+    } else {
+      if (this.mpDispatchMsLeft > 0) {
+        this.mpDispatchMsLeft = Math.max(0, this.mpDispatchMsLeft - rawDt * 1000);
+        this.bus.emit('graceChanged', {
+          waitingForInput: false,
+          graceSeconds: this.mpDispatchMsLeft / 1000,
+        });
+      }
+      const mpPolice = this.police.syncMultiplayerState(
+        dt,
+        this.mpCopsSnapshot,
+        this.mpHeatLevel,
+        this.player.position,
+        this.mpBustedProgress,
+      );
+      this.nearestActiveCopDist = mpPolice.nearestActiveDist;
+      policeNearestDist = mpPolice.nearestDist;
+    }
 
     this.skills.update(
       dt,
@@ -756,12 +1570,85 @@ class SikeKarGame {
       (trauma) => this.chaseCam.addTrauma(trauma),
     );
 
-    this.objectives.update(dt, this.player, this.world, input.interactPressed, () => {
-      this.skills.reduceCooldownByFraction(0.25);
-    });
-    this.items.update(dt, this.player, this.police, this.world, (trauma) =>
-      this.chaseCam.addTrauma(trauma),
-    );
+    if (!isMp) {
+      this.objectives.update(dt, this.player, this.world, input.interactPressed, () => {
+        this.skills.reduceCooldownByFraction(0.25);
+      });
+      this.items.update(dt, this.player, this.police, this.world, (trauma) =>
+        this.chaseCam.addTrauma(trauma),
+      );
+    } else {
+      if (this.mpRespawning) {
+        this.mpRespawnSecLeft = Math.max(0, this.mpRespawnSecLeft - rawDt);
+        this.ui.setMpRespawnBanner(true, this.mpRespawnReasonLabel, this.mpRespawnSecLeft);
+      }
+
+      this.objectives.updateMultiplayer(
+        dt,
+        this.player,
+        input.interactPressed,
+        this.mpRespawning,
+        {
+          onClaimPickup: (slotId) => this.mp.claimPickup(slotId),
+          onCompleteDropoff: () => this.mp.completeDropoff(),
+        },
+      );
+      this.items.updateMultiplayer(
+        dt,
+        this.player,
+        this.police,
+        this.world,
+        (trauma) => this.chaseCam.addTrauma(trauma),
+        this.mpRespawning,
+        (crateId) => this.mp.claimCrate(crateId),
+      );
+      this.remotePlayers.update(dt);
+      const localId = this.mp.getPlayerId();
+      if (localId) {
+        this.player.resolveRivalCollisions(
+          this.remotePlayers.getRivalColliders(),
+          localId,
+          (targetId, closingSpeed, nx, nz) => {
+            this.fx.spawnImpactBurst(this.player.position, 12);
+            this.sound.playImpact(0.75);
+            this.chaseCam.addTrauma(0.32);
+            this.mp.sendPvpRam(targetId, closingSpeed, nx, nz);
+          },
+        );
+      }
+
+      if (this.mpPendingScoreDelta > 0 && now - this.lastScoreReportSentMs >= 165) {
+        const chunk = Math.min(MP_DRIFT_SCORE_REPORT_MAX, Math.round(this.mpPendingScoreDelta));
+        this.mpPendingScoreDelta = Math.max(0, this.mpPendingScoreDelta - chunk);
+        if (chunk >= 1) {
+          this.lastScoreReportSentMs = now;
+          this.mp.reportScoreDelta(chunk);
+        }
+      }
+
+      if (now - this.lastPoseSentMs >= POSE_BROADCAST_INTERVAL_MS) {
+        this.lastPoseSentMs = now;
+        const spawnProtected =
+          now < this.mpSpawnProtectUntilMs || this.player.spawnProtectTimer > 0;
+        this.mp.sendPose({
+          t: now,
+          x: this.player.position.x,
+          y: this.player.position.y,
+          z: this.player.position.z,
+          yaw: this.player.yaw,
+          rollAngle: this.player.rollAngle,
+          pitchAngle: this.player.pitchAngle,
+          speed: this.player.speed,
+          steerVisual: input.steer,
+          isDrifting: this.player.isDrifting,
+          boostActive: this.player.boostTimer > 0,
+          invisible: this.skills.isInvisible(),
+          respawning: this.mpRespawning,
+          protected: spawnProtected,
+          bellSeq: this.bellSeq,
+        });
+      }
+    }
 
     this.world.update(dt, this.elapsedTime, this.player.position);
     this.fx.update(dt);
@@ -770,8 +1657,8 @@ class SikeKarGame {
       dt,
       Math.abs(this.player.speed),
       driftSlipRatio,
-      policeResult.nearestDist,
-      true,
+      policeNearestDist,
+      !mpOverlayOpen,
     );
 
     this.chaseCam.update(
@@ -785,10 +1672,10 @@ class SikeKarGame {
       this.world,
     );
 
-    // Survival timer & Extraction Zone handling
+    // Survival timer & Extraction Zone handling (Solo only)
     let displayClockSec = this.survivalTime;
     let quotaMissed = false;
-    if (this.settings.selectedMode === 'survival') {
+    if (!isMp && this.settings.selectedMode === 'survival') {
       const remaining = Math.max(0, this.settings.survivalDuration - this.survivalTime);
       displayClockSec = remaining;
       if (remaining <= 0) {
@@ -822,7 +1709,7 @@ class SikeKarGame {
       }
     }
 
-    // Project damaged or stunned police health bars to screen space
+    // Project damaged or stunned police health bars to screen space (Solo & MP)
     const copBars: CopHpBarData[] = [];
     for (let i = 0; i < this.police.units.length; i++) {
       const cop = this.police.units[i];
@@ -844,6 +1731,20 @@ class SikeKarGame {
     }
     this.ui.syncCopHealthBars(copBars);
 
+    if (isMp && !mpOverlayOpen) {
+      const plates = this.remotePlayers.getProjectedNameplates(
+        this.chaseCam.camera,
+        window.innerWidth,
+        window.innerHeight,
+        this.player.position,
+      );
+      this.ui.syncRemoteNameplates(plates);
+    } else if (mpOverlayOpen) {
+      this.ui.syncRemoteNameplates([]);
+    }
+
+    const rivals = isMp ? this.remotePlayers.getRadarMarkers() : [];
+    const activeRadarTargets = this.objectives.getActiveRadarTargets();
     this.ui.updateLiveWidgets(
       this.player.speed,
       displayClockSec,
@@ -854,25 +1755,44 @@ class SikeKarGame {
       this.objectives.hasPassenger,
       this.world,
       this.police.units,
-      this.objectives.getActiveTargetPos(),
+      activeRadarTargets,
+      rivals,
     );
 
     this.renderer.render(this.scene, this.chaseCam.camera);
 
-    // End conditions
-    if (outOfBounds) {
-      this.triggerGameOver('out_of_bounds');
-    } else if (quotaMissed) {
-      this.triggerGameOver('quota_missed');
-    } else if (
-      this.settings.selectedMode === 'survival' &&
-      this.world.isInsideExtractionZone(this.player.position)
-    ) {
-      this.triggerGameOver('survived');
-    } else if (policeResult.busted) {
-      this.triggerGameOver('busted');
-    } else if (this.player.health <= 0) {
-      this.triggerGameOver('wrecked');
+    if (!isMp) {
+      if (outOfBounds) {
+        this.triggerGameOver('out_of_bounds');
+      } else if (quotaMissed) {
+        this.triggerGameOver('quota_missed');
+      } else if (
+        this.settings.selectedMode === 'survival' &&
+        this.world.isInsideExtractionZone(this.player.position)
+      ) {
+        this.triggerGameOver('survived');
+      } else if (policeBusted) {
+        this.triggerGameOver('busted');
+      } else if (this.player.health <= 0) {
+        this.triggerGameOver('wrecked');
+      }
+    } else if (!this.mpRespawning && (outOfBounds || this.player.health <= 0)) {
+      const reason: WreckReason = outOfBounds ? 'out_of_bounds' : 'wrecked';
+      this.mpRespawning = true;
+      this.mpRespawnSecLeft = MP_RESPAWN_COOLDOWN_MS / 1000;
+      this.mpRespawnReasonLabel = outOfBounds ? 'CURFEW BREACH' : 'WRECKED';
+      this.player.setWreckedLocked(true);
+      this.skills.cancelActiveOnWreck(this.player);
+      this.items.clearMpPendingUse();
+      this.objectives.dropMpPassengerOnWreck(this.player);
+      this.ui.setMpRespawnBanner(true, this.mpRespawnReasonLabel, this.mpRespawnSecLeft);
+      this.fx.spawnImpactBurst(this.player.position, 18);
+      this.chaseCam.addTrauma(0.55);
+      this.bus.emit('popup', {
+        text: `${this.mpRespawnReasonLabel}! RESPAWNING IN 3s`,
+        tone: 'danger',
+      });
+      this.mp.reportWrecked(reason);
     }
   }
 }

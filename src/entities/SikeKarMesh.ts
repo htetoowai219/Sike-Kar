@@ -108,6 +108,11 @@ export class SikeKarMesh {
 
   private frontForkPivot = new THREE.Group();
   private frontWheel: THREE.Group;
+  private isInvisible = false;
+  private isRespawning = false;
+  private isSpawnProtected = false;
+  private pulseClock = 0;
+  private appliedOpacityFactor = 1;
   private rearWheel: THREE.Group;
   private sideWheel: THREE.Group;
   private crankGroup = new THREE.Group();
@@ -120,6 +125,8 @@ export class SikeKarMesh {
   private passengerRoot = new THREE.Group();
   private passengerUpperBody = new THREE.Group();
   private bellDome!: THREE.Mesh;
+  private frameMat: THREE.MeshStandardMaterial;
+  private sidecarMat: THREE.MeshStandardMaterial;
 
   private wheelAngle = 0;
   private crankAngle = 0;
@@ -127,7 +134,7 @@ export class SikeKarMesh {
 
   readonly wheelRadius = 0.42;
 
-  constructor() {
+  constructor(accentHex = 0x1e6b4a) {
     this.root.add(this.tiltPivot);
 
     // Materials matching vibrant Burmese Sike-Kar palette + reference silhouette
@@ -141,6 +148,9 @@ export class SikeKarMesh {
       roughness: 0.48,
       metalness: 0.2,
     });
+    this.frameMat = frameGreenMat;
+    this.sidecarMat = sidecarRedMat;
+    this.setAccentColor(accentHex);
     const cushionCreamMat = new THREE.MeshStandardMaterial({
       color: 0xe6c78b,
       roughness: 0.72,
@@ -626,6 +636,16 @@ export class SikeKarMesh {
     );
   }
 
+  setAccentColor(hex: number): void {
+    if (hex === 0x1e6b4a) {
+      this.frameMat.color.setHex(0x1e6b4a);
+      this.sidecarMat.color.setHex(0xc9352b);
+    } else {
+      this.sidecarMat.color.setHex(hex);
+      this.frameMat.color.setHex(hex).multiplyScalar(0.75);
+    }
+  }
+
   triggerBellAnimation(): void {
     this.bellRingTimer = 0.35;
   }
@@ -635,6 +655,30 @@ export class SikeKarMesh {
   }
 
   setStealthVisual(invisible: boolean): void {
+    this.isInvisible = invisible;
+    this.refreshOpacityFactor();
+  }
+
+  setRespawnState(respawning: boolean, spawnProtected: boolean): void {
+    if (this.isRespawning === respawning && this.isSpawnProtected === spawnProtected) return;
+    this.isRespawning = respawning;
+    this.isSpawnProtected = spawnProtected;
+    this.refreshOpacityFactor();
+  }
+
+  private refreshOpacityFactor(): void {
+    let target = 1;
+    if (this.isInvisible) {
+      target = 0.25;
+    } else if (this.isRespawning) {
+      target = 0.22;
+    } else if (this.isSpawnProtected) {
+      target = Math.sin(this.pulseClock * 16) >= 0 ? 0.92 : 0.4;
+    }
+
+    if (Math.abs(target - this.appliedOpacityFactor) < 0.02) return;
+    this.appliedOpacityFactor = target;
+
     this.root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -643,14 +687,20 @@ export class SikeKarMesh {
           mat.userData.__origTransparent = mat.transparent;
           mat.userData.__origOpacity = mat.opacity;
         }
-        if (invisible) {
+        const origOpacity =
+          typeof mat.userData.__origOpacity === 'number' ? mat.userData.__origOpacity : 1;
+        const origTransparent = Boolean(mat.userData.__origTransparent);
+        const wasTransparent = mat.transparent;
+        if (target < 0.99) {
           mat.transparent = true;
-          mat.opacity = 0.25;
+          mat.opacity = origOpacity * target;
         } else {
-          mat.transparent = Boolean(mat.userData.__origTransparent);
-          mat.opacity = typeof mat.userData.__origOpacity === 'number' ? mat.userData.__origOpacity : 1;
+          mat.transparent = origTransparent;
+          mat.opacity = origOpacity;
         }
-        mat.needsUpdate = true;
+        if (wasTransparent !== mat.transparent) {
+          mat.needsUpdate = true;
+        }
       }
     });
   }
@@ -663,9 +713,13 @@ export class SikeKarMesh {
     pitchAngle: number,
     lateralG: number,
   ): void {
+    this.pulseClock += dt;
+    if (this.isSpawnProtected && !this.isInvisible && !this.isRespawning) {
+      this.refreshOpacityFactor();
+    }
     // Roll & pitch applied only to child tiltPivot (never collision root)
-    this.tiltPivot.rotation.z = -rollAngle; // positive rollAngle = lean right (+X) -> negative Z rotation
-    this.tiltPivot.rotation.x = pitchAngle;
+    this.tiltPivot.rotation.z = this.isRespawning ? -0.36 : -rollAngle; // positive rollAngle = lean right (+X) -> negative Z rotation
+    this.tiltPivot.rotation.x = this.isRespawning ? 0.08 : pitchAngle;
 
     // Spin all 3 spoked wheels according to ground speed
     const dAngle = (forwardSpeed / this.wheelRadius) * dt;

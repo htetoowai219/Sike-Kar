@@ -12,6 +12,7 @@ import { PoliceManager } from '../entities/PoliceManager';
 import { TownWorld } from '../world/TownWorld';
 import { EffectsManager } from '../fx/EffectsManager';
 import { SoundEngine } from '../audio/SoundEngine';
+import type { MpSkillAction } from '../shared/protocol';
 
 interface TraceSample {
   x: number;
@@ -38,6 +39,9 @@ export class SkillManager {
   private readonly traceAnchorMesh: THREE.Mesh;
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpPush = new THREE.Vector3();
+  private mpSkillHook:
+    | ((action: MpSkillAction, x: number, y: number, z: number, yaw: number) => void)
+    | null = null;
 
   constructor(
     scene: THREE.Scene,
@@ -58,6 +62,12 @@ export class SkillManager {
     this.traceAnchorMesh.position.y = 0.04;
     this.traceAnchorMesh.visible = false;
     scene.add(this.traceAnchorMesh);
+  }
+
+  setMultiplayerHook(
+    hook: ((action: MpSkillAction, x: number, y: number, z: number, yaw: number) => void) | null,
+  ): void {
+    this.mpSkillHook = hook;
   }
 
   reset(skillId: SkillId): void {
@@ -92,6 +102,22 @@ export class SkillManager {
     return this.skillId === 'invisible' && this.activeRemaining > 0;
   }
 
+  cancelActiveOnWreck(player: SikeKarController): void {
+    if (this.skillId === 'tar' && this.activeRemaining > 0) {
+      this.finishTarActive();
+      this.mpSkillHook?.('tar_stop', player.position.x, player.position.y, player.position.z, player.yaw);
+    } else if (this.skillId === 'invisible' && this.activeRemaining > 0) {
+      player.mesh.setStealthVisual(false);
+    }
+    this.activeRemaining = 0;
+    this.maxActive = 0;
+    this.tarDropAccum = 0;
+    this.traceHistory.length = 0;
+    this.traceSampleAccum = 0;
+    this.traceAnchorMesh.visible = false;
+    this.emitHudState(false);
+  }
+
   reduceCooldownByFraction(fraction = 0.4): void {
     if (this.cooldownRemaining <= 0) return;
     const reduction = this.maxCooldown * fraction;
@@ -113,6 +139,7 @@ export class SkillManager {
     // Tar toggle deactivation while active
     if (this.skillId === 'tar' && this.activeRemaining > 0) {
       this.finishTarActive();
+      this.mpSkillHook?.('tar_stop', player.position.x, player.position.y, player.position.z, player.yaw);
       this.bus.emit('popup', { text: 'TAR STOPPED — SHORT COOLDOWN', tone: 'gold' });
       this.emitHudState(isBeingRammed);
       return;
@@ -135,7 +162,11 @@ export class SkillManager {
         this.sound.playExplosionBoom();
         this.fx.spawnBoostBurst(player.position, true);
         onCameraTrauma(0.45);
-        this.blastNearbyCops(player, police, onCameraTrauma);
+        if (this.mpSkillHook) {
+          this.mpSkillHook('boom', player.position.x, player.position.y, player.position.z, player.yaw);
+        } else {
+          this.blastNearbyCops(player, police, onCameraTrauma);
+        }
         this.bus.emit('popup', {
           text: isBeingRammed ? 'BOOM SHOCKWAVE!' : 'BOOM BOOST!',
           tone: 'gold',
@@ -149,6 +180,7 @@ export class SkillManager {
         player.launchJump(12.2, 12.5);
         this.sound.playJump();
         this.fx.spawnBoostBurst(player.position, false);
+        this.mpSkillHook?.('jump', player.position.x, player.position.y, player.position.z, player.yaw);
 
         if (isBeingRammed) {
           police.bustedProgress = 0;
@@ -182,6 +214,7 @@ export class SkillManager {
 
         police.bustedProgress = 0;
         this.bus.emit('bustedChanged', { progress: 0 });
+        this.mpSkillHook?.('time_trace', player.position.x, player.position.y, player.position.z, player.yaw);
 
         this.traceHistory.length = 0;
         this.traceAnchorMesh.visible = false;
@@ -200,10 +233,11 @@ export class SkillManager {
         this.tarDropAccum = 0;
         // Drop first puddle right behind rear wheel immediately
         forwardFromYaw(player.yaw, this.tmpFwd);
-        world.spawnTarPuddle(
-          player.position.x - this.tmpFwd.x * 2.2,
-          player.position.z - this.tmpFwd.z * 2.2,
-        );
+        const dropX = player.position.x - this.tmpFwd.x * 2.2;
+        const dropZ = player.position.z - this.tmpFwd.z * 2.2;
+        world.spawnTarPuddle(dropX, dropZ, 0.65);
+        this.mpSkillHook?.('tar_start', player.position.x, player.position.y, player.position.z, player.yaw);
+        this.mpSkillHook?.('tar_drop', dropX, player.position.y, dropZ, player.yaw);
         this.sound.playImpact(0.35);
         this.bus.emit('popup', { text: 'SPILLING TAR! PRESS AGAIN TO STOP', tone: 'gold' });
         break;
@@ -217,6 +251,7 @@ export class SkillManager {
         player.mesh.setStealthVisual(true);
         police.bustedProgress = 0;
         this.bus.emit('bustedChanged', { progress: 0 });
+        this.mpSkillHook?.('invisible', player.position.x, player.position.y, player.position.z, player.yaw);
         this.sound.playStealth();
         this.bus.emit('popup', { text: 'INVISIBLE! POLICE LOST SIGHT', tone: 'heal' });
         break;
@@ -278,19 +313,22 @@ export class SkillManager {
       this.activeRemaining = Math.max(0, this.activeRemaining - dt);
 
       if (this.skillId === 'boom') {
-        this.blastNearbyCops(player, police, onCameraTrauma);
+        if (!this.mpSkillHook) {
+          this.blastNearbyCops(player, police, onCameraTrauma);
+        }
       } else if (this.skillId === 'tar') {
         this.tarDropAccum += dt;
         if (this.tarDropAccum >= 0.22 && Math.abs(player.speed) > 1.5 && player.position.y < 0.5) {
           this.tarDropAccum = 0;
           forwardFromYaw(player.yaw, this.tmpFwd);
-          world.spawnTarPuddle(
-            player.position.x - this.tmpFwd.x * 2.2,
-            player.position.z - this.tmpFwd.z * 2.2,
-          );
+          const dropX = player.position.x - this.tmpFwd.x * 2.2;
+          const dropZ = player.position.z - this.tmpFwd.z * 2.2;
+          world.spawnTarPuddle(dropX, dropZ, 0.65);
+          this.mpSkillHook?.('tar_drop', dropX, player.position.y, dropZ, player.yaw);
         }
         if (this.activeRemaining === 0) {
           this.finishTarActive();
+          this.mpSkillHook?.('tar_stop', player.position.x, player.position.y, player.position.z, player.yaw);
           this.bus.emit('popup', { text: 'TAR DEPLETED', tone: 'gold' });
         }
       } else if (this.skillId === 'invisible' && this.activeRemaining === 0) {
@@ -307,7 +345,7 @@ export class SkillManager {
     }
 
     // 3. Time Trace 3-second history sampling
-    if (this.skillId === 'time_trace') {
+    if (this.skillId === 'time_trace' && !player.wreckedLocked) {
       this.traceSampleAccum += dt;
       if (this.traceSampleAccum >= 0.05) {
         this.traceSampleAccum = 0;

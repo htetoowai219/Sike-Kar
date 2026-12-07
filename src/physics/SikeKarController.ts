@@ -9,6 +9,7 @@ import {
   rightFromYaw,
 } from '../types';
 import { SikeKarMesh } from '../entities/SikeKarMesh';
+import type { RivalColliderInfo } from '../entities/RemotePlayerManager';
 import { TownWorld } from '../world/TownWorld';
 import { SoundEngine } from '../audio/SoundEngine';
 
@@ -38,7 +39,11 @@ export class SikeKarController {
 
   tarExposure = 0;
   crateSlowTimer = 0;
+  sabotageSlowTimer = 0;
+  sabotageSlowFactor = 1.0;
+  empBlockBoostTimer = 0;
   timeSincePoliceHit = 99;
+  private readonly rivalRamCooldowns = new Map<string, number>();
 
   // Repair Shop & Edge Curfew
   repairDwellTimer = 0;
@@ -64,6 +69,8 @@ export class SikeKarController {
   boostTimer = 0;
   boostPower = 0;
   invulnTimer = 0;
+  spawnProtectTimer = 0;
+  wreckedLocked = false;
 
   health = 100;
   readonly maxHealth = 100;
@@ -75,6 +82,7 @@ export class SikeKarController {
 
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
+  private readonly knockbackVel = new THREE.Vector3();
   private readonly tmpWheelPositions = [
     new THREE.Vector3(),
     new THREE.Vector3(),
@@ -94,16 +102,25 @@ export class SikeKarController {
   }
 
   reset(): void {
-    this.position.set(0, 0, 38);
+    this.resetAt(0, 38, 0);
+  }
+
+  resetAt(x: number, z: number, yaw = 0): void {
+    this.position.set(x, 0, z);
     this.velocity.set(0, 0, 0);
-    this.yaw = 0;
-    this.moveYaw = 0;
+    this.knockbackVel.set(0, 0, 0);
+    this.yaw = yaw;
+    this.moveYaw = yaw;
     this.speed = 0;
     this.verticalVel = 0;
     this.isAirborne = false;
     this.hasPassenger = false;
     this.tarExposure = 0;
     this.crateSlowTimer = 0;
+    this.sabotageSlowTimer = 0;
+    this.sabotageSlowFactor = 1.0;
+    this.empBlockBoostTimer = 0;
+    this.rivalRamCooldowns.clear();
     this.timeSincePoliceHit = 99;
     this.repairDwellTimer = 0;
     this.repairCooldown = 0;
@@ -126,10 +143,13 @@ export class SikeKarController {
     this.boostTimer = 0;
     this.boostPower = 0;
     this.invulnTimer = 0;
+    this.spawnProtectTimer = 0;
+    this.wreckedLocked = false;
     this.health = this.maxHealth;
     this.prevTier = 0;
     this.mesh.setHasPassenger(false);
     this.mesh.setStealthVisual(false);
+    this.mesh.setRespawnState(false, false);
     this.syncTransform();
     this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
     this.bus.emit('driftChanged', { isDrifting: false, charge: 0, tier: 0, boostActive: false });
@@ -156,6 +176,44 @@ export class SikeKarController {
   setHasPassenger(val: boolean): void {
     this.hasPassenger = val;
     this.mesh.setHasPassenger(val);
+  }
+
+  setWreckedLocked(locked: boolean): void {
+    this.wreckedLocked = locked;
+    if (locked) {
+      this.velocity.set(0, 0, 0);
+      this.speed = 0;
+      this.verticalVel = 0;
+      this.isAirborne = false;
+      this.isDrifting = false;
+      this.driftDir = 0;
+      this.driftCharge = 0;
+      this.boostTimer = 0;
+      this.boostPower = 0;
+      this.edgeLoiterTimer = 0;
+      this.perimeterWarnShown = false;
+      this.hasPassenger = false;
+      this.mesh.setHasPassenger(false);
+      this.mesh.setRespawnState(true, false);
+      this.bus.emit('perimeterWarning', { active: false, secondsLeft: 5 });
+      this.bus.emit('driftChanged', { isDrifting: false, charge: 0, tier: 0, boostActive: false });
+      this.bus.emit('driftCallout', {
+        phase: 'clear',
+        points: 0,
+        combo: 0,
+        comboTimeFrac: 0,
+        rankLabel: '',
+        tier: 0,
+      });
+    } else {
+      this.mesh.setRespawnState(false, this.spawnProtectTimer > 0);
+    }
+  }
+
+  grantSpawnProtection(seconds: number): void {
+    this.invulnTimer = Math.max(this.invulnTimer, seconds);
+    this.spawnProtectTimer = Math.max(this.spawnProtectTimer, seconds);
+    this.mesh.setRespawnState(this.wreckedLocked, this.spawnProtectTimer > 0);
   }
 
   launchJump(upVel: number, minForwardSpeed = 10): void {
@@ -190,6 +248,108 @@ export class SikeKarController {
     this.mesh.root.rotation.y = this.yaw;
   }
 
+  clearSabotageEffects(): void {
+    this.sabotageSlowTimer = 0;
+    this.sabotageSlowFactor = 1.0;
+    this.empBlockBoostTimer = 0;
+    this.knockbackVel.set(0, 0, 0);
+  }
+
+  applyMpSabotageHit(
+    impulseX: number,
+    impulseZ: number,
+    damage: number,
+    slowSec: number,
+    slowMaxFrac = 0.45,
+    blockBoost = false,
+  ): boolean {
+    if (this.wreckedLocked || this.spawnProtectTimer > 0) return false;
+    const hitApplied = this.applyDamage(damage, true);
+    if (impulseX !== 0 || impulseZ !== 0) {
+      this.knockbackVel.x += impulseX;
+      this.knockbackVel.z += impulseZ;
+      const kbLen = Math.hypot(this.knockbackVel.x, this.knockbackVel.z);
+      if (kbLen > 22) {
+        this.knockbackVel.x = (this.knockbackVel.x / kbLen) * 22;
+        this.knockbackVel.z = (this.knockbackVel.z / kbLen) * 22;
+      }
+      this.speed = Math.max(2, this.speed * 0.65);
+      const bump = Math.hypot(impulseX, impulseZ);
+      if (bump > 0.1) {
+        this.position.x += (impulseX / bump) * 0.25;
+        this.position.z += (impulseZ / bump) * 0.25;
+      }
+      this.timeSincePoliceHit = 0;
+    }
+    if (slowSec > 0) {
+      this.sabotageSlowTimer = Math.max(this.sabotageSlowTimer, slowSec);
+      this.sabotageSlowFactor = Math.min(this.sabotageSlowFactor, slowMaxFrac);
+    }
+    if (blockBoost && slowSec > 0) {
+      this.empBlockBoostTimer = Math.max(this.empBlockBoostTimer, slowSec);
+      this.boostTimer = 0;
+      this.boostPower = 0;
+    }
+    return hitApplied;
+  }
+
+  resolveRivalCollisions(
+    rivals: readonly RivalColliderInfo[],
+    localId: string,
+    onHighSpeedImpact: (targetId: string, closingSpeed: number, nx: number, nz: number) => void,
+  ): void {
+    if (this.wreckedLocked || this.spawnProtectTimer > 0) return;
+    const now = performance.now();
+    const hitDist = SIKE_KAR_RADIUS * 2;
+
+    for (const rival of rivals) {
+      if (rival.respawning || rival.protected) continue;
+      if (Math.abs(this.position.y - rival.pos.y) >= 1.5) continue;
+
+      const dx = rival.pos.x - this.position.x;
+      const dz = rival.pos.z - this.position.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq >= hitDist * hitDist || dSq <= 1e-6) continue;
+
+      const d = Math.sqrt(dSq);
+      const nx = dx / d;
+      const nz = dz / d;
+      const overlap = hitDist - d;
+
+      this.position.x -= nx * overlap * 0.55;
+      this.position.z -= nz * overlap * 0.55;
+
+      const rivalVx = -Math.sin(rival.yaw) * rival.speed;
+      const rivalVz = -Math.cos(rival.yaw) * rival.speed;
+      const relVx = this.velocity.x - rivalVx;
+      const relVz = this.velocity.z - rivalVz;
+      const closing = relVx * nx + relVz * nz;
+
+      if (closing > 0.5) {
+        const bounce = Math.min(8.0, closing * 0.45);
+        this.knockbackVel.x -= nx * bounce;
+        this.knockbackVel.z -= nz * bounce;
+        const kbLen = Math.hypot(this.knockbackVel.x, this.knockbackVel.z);
+        if (kbLen > 22) {
+          this.knockbackVel.x = (this.knockbackVel.x / kbLen) * 22;
+          this.knockbackVel.z = (this.knockbackVel.z / kbLen) * 22;
+        }
+        this.speed = Math.max(2, this.speed * 0.72);
+      }
+
+      if (closing >= 5.5) {
+        const speedDiff = Math.abs(this.speed) - Math.abs(rival.speed);
+        const isInitiator =
+          speedDiff > 1.0 || (Math.abs(speedDiff) <= 1.0 && localId < rival.id);
+        const lastEmit = this.rivalRamCooldowns.get(rival.id) ?? 0;
+        if (isInitiator && now - lastEmit >= 350) {
+          this.rivalRamCooldowns.set(rival.id, now);
+          onHighSpeedImpact(rival.id, closing, nx, nz);
+        }
+      }
+    }
+  }
+
   update(
     dt: number,
     input: InputState,
@@ -197,7 +357,26 @@ export class SikeKarController {
     callbacks: SikeKarUpdateCallbacks,
   ): { driftSlipRatio: number; outOfBounds: boolean } {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    if (this.spawnProtectTimer > 0) this.spawnProtectTimer = Math.max(0, this.spawnProtectTimer - dt);
+    this.mesh.setRespawnState(this.wreckedLocked, this.spawnProtectTimer > 0);
+
+    if (this.wreckedLocked) {
+      this.knockbackVel.set(0, 0, 0);
+      this.syncTransform();
+      this.mesh.updateVisuals(dt, 0, 0, this.rollAngle, this.pitchAngle, 0);
+      return { driftSlipRatio: 0, outOfBounds: false };
+    }
+
     if (this.crateSlowTimer > 0) this.crateSlowTimer = Math.max(0, this.crateSlowTimer - dt);
+    if (this.sabotageSlowTimer > 0) {
+      this.sabotageSlowTimer = Math.max(0, this.sabotageSlowTimer - dt);
+      if (this.sabotageSlowTimer === 0) this.sabotageSlowFactor = 1.0;
+    }
+    if (this.empBlockBoostTimer > 0) {
+      this.empBlockBoostTimer = Math.max(0, this.empBlockBoostTimer - dt);
+      this.boostTimer = 0;
+      this.boostPower = 0;
+    }
     if (this.repairCooldown > 0) this.repairCooldown = Math.max(0, this.repairCooldown - dt);
     this.timeSincePoliceHit = Math.min(99, this.timeSincePoliceHit + dt);
 
@@ -242,8 +421,12 @@ export class SikeKarController {
     }
 
     const crateFactor = this.crateSlowTimer > 0 ? 0.6 : 1.0;
+    const sabotageFactor = this.sabotageSlowTimer > 0 ? this.sabotageSlowFactor : 1.0;
     const activeMaxSpeed =
-      (this.baseMaxSpeed + (this.boostTimer > 0 ? this.boostPower : 0)) * tarFactor * crateFactor;
+      (this.baseMaxSpeed + (this.boostTimer > 0 ? this.boostPower : 0)) *
+      tarFactor *
+      crateFactor *
+      sabotageFactor;
 
     const accelWeightBonus = this.hasPassenger ? 1.0 : 1.06;
     let targetAccel = 0;
@@ -345,20 +528,26 @@ export class SikeKarController {
     }
 
     forwardFromYaw(this.moveYaw, this.tmpFwd);
-    this.velocity.copy(this.tmpFwd).multiplyScalar(this.speed);
+    this.velocity.copy(this.tmpFwd).multiplyScalar(this.speed).add(this.knockbackVel);
     this.position.x += this.velocity.x * dt;
     this.position.z += this.velocity.z * dt;
+    const kbDecay = Math.exp(-5.5 * dt);
+    this.knockbackVel.multiplyScalar(kbDecay);
+    if (this.knockbackVel.lengthSq() < 0.04) {
+      this.knockbackVel.set(0, 0, 0);
+    }
 
     // Building, Perimeter & Flyover Guardrail Collisions
     const col = world.resolveCircleCollision(this.position, this.velocity, SIKE_KAR_RADIUS);
     world.enforceFlyoverGuardrails(this.position, this.velocity, SIKE_KAR_RADIUS);
     if (col.collided) {
+      this.knockbackVel.multiplyScalar(0.25);
       const postSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       if (postSpeed > 0.5) {
         const newMoveYaw = Math.atan2(-this.velocity.x, -this.velocity.z);
         if (Math.abs(normalizeAngle(newMoveYaw - this.moveYaw)) < Math.PI * 0.65) {
           this.moveYaw = newMoveYaw;
-          this.speed = postSpeed;
+          this.speed = Math.min(postSpeed, this.baseMaxSpeed + this.boostExtraSpeed);
         } else {
           this.speed *= 0.4;
         }
