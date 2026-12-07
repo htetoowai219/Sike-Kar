@@ -1788,8 +1788,29 @@ export class TownWorld {
       step = parent.get(step)!;
     }
 
-    const distStartSq = (start.x - fromX) ** 2 + (start.z - fromZ) ** 2;
-    return distStartSq < 49 ? this.roadNodes[step] : start;
+    const nextNode = this.roadNodes[step];
+    const dxToStart = start.x - fromX;
+    const dzToStart = start.z - fromZ;
+    const distStartSq = dxToStart * dxToStart + dzToStart * dzToStart;
+    if (distStartSq < 100) return nextNode;
+
+    // Keep advancing when already past start along the start -> nextNode road corridor
+    const segX = nextNode.x - start.x;
+    const segZ = nextNode.z - start.z;
+    const segLen = Math.hypot(segX, segZ);
+    if (segLen > 1e-4) {
+      const dirX = segX / segLen;
+      const dirZ = segZ / segLen;
+      const relX = fromX - start.x;
+      const relZ = fromZ - start.z;
+      const along = relX * dirX + relZ * dirZ;
+      const perp = Math.abs(relX * dirZ - relZ * dirX);
+      if (along > 0 && along < segLen && perp <= 10) {
+        return nextNode;
+      }
+    }
+
+    return start;
   }
 
   /** Ordered road-graph polyline from (fromX, fromZ) to (toX, toZ) for minimap navigation */

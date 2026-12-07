@@ -1,0 +1,40 @@
+{
+  "skills": {
+    "architect": {
+      "commit": "28f937b29636a307f688a785f86179d78f56fed0",
+      "computedHash": "06fe10e7c7e427eeda9c6f0f1b436dfd3861ce06cbdfb55001808dc312af4bea",
+      "skillPath": "skills/architect/SKILL.md",
+      "source": "htetoowai219/skills",
+      "sourceType": "github"
+    },
+    "check": {
+      "commit": "28f937b29636a307f688a785f86179d78f56fed0",
+      "computedHash": "78e50d0dad7557f86701e8087191fb31c32cb45e32fbf862e7f6430e5e3d3609",
+      "skillPath": "skills/check/SKILL.md",
+      "source": "htetoowai219/skills",
+      "sourceType": "github"
+    },
+    "develop": {
+      "commit": "28f937b29636a307f688a785f86179d78f56fed0",
+      "computedHash": "6d4ade1dd5eb3fe5f216457491cf33afbe1357fe86d5814f359cfe367753d861",
+      "skillPath": "skills/develop/SKILL.md",
+      "source": "htetoowai219/skills",
+      "sourceType": "github"
+    },
+    "idea-dump": {
+      "commit": "28f937b29636a307f688a785f86179d78f56fed0",
+      "computedHash": "90ba931bf11d07e2f2a29165b515d0c6cace487b6f2125c96177b24eb9f32485",
+      "skillPath": "skills/idea-dump/SKILL.md",
+      "source": "htetoowai219/skills",
+      "sourceType": "github"
+    },
+    "scope": {
+      "commit": "28f937b29636a307f688a785f86179d78f56fed0",
+      "computedHash": "ed5217bac2e26df7fee7ff789d740034f70d14b29501914e6536cc3b5054e1d3",
+      "skillPath": "skills/scope/SKILL.md",
+      "source": "htetoowai219/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

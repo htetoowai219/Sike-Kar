@@ -24,7 +24,6 @@ export interface PoliceUnit {
   maxHp: number;
   destroyed: boolean;
   respawnTimer: number;
-  isTeaGuard: boolean;
   stunTimer: number;
   stuckTimer: number;
   reverseTimer: number;
@@ -32,24 +31,19 @@ export interface PoliceUnit {
   flankSign: number;
   tarExposure: number;
   crateSlowTimer: number;
-  wanderNodeId: number;
+  patrolGoalNodeId: number;
+  patrolStallTimer: number;
   isChasing: boolean;
   alertTimer: number;
-  patrolAnchorIndex: number;
 }
 
-const PATROL_ANCHORS: ReadonlyArray<readonly [number, number]> = [
-  [-96, -96],
-  [96, -96],
-  [-144, 0],
-  [144, 0],
-  [-96, 96],
-  [96, 96],
-  [0, 144],
-  [48, -48],
-];
+const POLICE_DETECT_RADIUS = 42;
+const POLICE_CHASE_PERSIST_SEC = 5.0;
+const PATROL_ARRIVAL_RADIUS = 12.0;
+const PATROL_MIN_GOAL_DIST = 110.0;
+const PATROL_STALL_SEC = 4.0;
 
-function createPoliceCarMesh(isTeaGuard = false): {
+function createPoliceCarMesh(): {
   mesh: THREE.Group;
   wheels: THREE.Mesh[];
   redBeacon: THREE.Mesh;
@@ -57,8 +51,7 @@ function createPoliceCarMesh(isTeaGuard = false): {
 } {
   const group = new THREE.Group();
 
-  const bodyColor = isTeaGuard ? 0x1e3a34 : 0x162947;
-  const navyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.4, metalness: 0.3 });
+  const navyMat = new THREE.MeshStandardMaterial({ color: 0x162947, roughness: 0.4, metalness: 0.3 });
   const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.45 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x1f2d3d, roughness: 0.15, metalness: 0.5 });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1d, roughness: 0.85 });
@@ -173,9 +166,39 @@ export class PoliceManager {
     this.pursuitStarted = false;
     this.bus.emit('heatChanged', { heat: 1 });
     this.bus.emit('bustedChanged', { progress: 0 });
+  }
 
-    // Dedicated Tea Shop Guard cruiser always starts stationed near the Grand Tea Shop
-    this.spawnUnit(new THREE.Vector3(-96, 0, -34), true, 0);
+  private getClaimedPatrolIds(excludeCop?: PoliceUnit): Set<number> {
+    const claimed = new Set<number>();
+    for (const u of this.units) {
+      if (u !== excludeCop && !u.destroyed) {
+        claimed.add(u.patrolGoalNodeId);
+      }
+    }
+    return claimed;
+  }
+
+  private pickWholeMapPatrolNode(excludePos: THREE.Vector3, claimedIds: Set<number>): number {
+    const nodes = this.world.roadNodes;
+    if (nodes.length === 0) return 0;
+
+    const minDistSq = PATROL_MIN_GOAL_DIST * PATROL_MIN_GOAL_DIST;
+    const distPool: number[] = [];
+    const fallbackPool: number[] = [];
+
+    for (const node of nodes) {
+      if (claimedIds.has(node.id)) continue;
+      fallbackPool.push(node.id);
+      const dx = node.x - excludePos.x;
+      const dz = node.z - excludePos.z;
+      if (dx * dx + dz * dz >= minDistSq) {
+        distPool.push(node.id);
+      }
+    }
+
+    const pool =
+      distPool.length > 0 ? distPool : fallbackPool.length > 0 ? fallbackPool : nodes.map((n) => n.id);
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
   private targetPatrolCountForHeat(heat: number): number {
@@ -193,13 +216,12 @@ export class PoliceManager {
     }
   }
 
-  private spawnUnit(pos: THREE.Vector3, isTeaGuard: boolean, idxOffset: number): void {
-    const { mesh, wheels, redBeacon, blueBeacon } = createPoliceCarMesh(isTeaGuard);
+  private spawnUnit(pos: THREE.Vector3, idxOffset: number): void {
+    const { mesh, wheels, redBeacon, blueBeacon } = createPoliceCarMesh();
     mesh.position.copy(pos);
     this.scene.add(mesh);
 
-    const patrolAnchorIndex = idxOffset % PATROL_ANCHORS.length;
-    const nearestNode = this.world.findNearestRoadNode(pos.x, pos.z);
+    const patrolGoalNodeId = this.pickWholeMapPatrolNode(pos, this.getClaimedPatrolIds());
     this.units.push({
       mesh,
       wheels,
@@ -207,13 +229,12 @@ export class PoliceManager {
       blueBeacon,
       pos: pos.clone(),
       vel: new THREE.Vector3(),
-      yaw: isTeaGuard ? 0 : Math.PI, // facing South out of Police HQ
+      yaw: Math.PI, // facing South out of Police HQ
       speed: 0,
       hp: 100,
       maxHp: 100,
       destroyed: false,
       respawnTimer: 0,
-      isTeaGuard,
       stunTimer: 0,
       stuckTimer: 0,
       reverseTimer: 0,
@@ -221,18 +242,17 @@ export class PoliceManager {
       flankSign: idxOffset % 2 === 0 ? 1 : -1,
       tarExposure: 0,
       crateSlowTimer: 0,
-      wanderNodeId: nearestNode.id,
+      patrolGoalNodeId,
+      patrolStallTimer: 0,
       isChasing: false,
       alertTimer: 0,
-      patrolAnchorIndex,
     });
   }
 
   private syncHeatCount(): void {
     if (!this.pursuitStarted) return;
-    const patrolCount = this.units.filter((u) => !u.isTeaGuard).length;
     const needed = this.targetPatrolCountForHeat(this.heatLevel);
-    for (let k = patrolCount; k < needed; k++) {
+    for (let k = this.units.length; k < needed; k++) {
       // Spawn staggered right out of Police Station HQ (0, 0, -140)
       const offsetX = ((k % 3) - 1) * 4.5;
       const offsetZ = Math.floor(k / 3) * 5.5;
@@ -242,7 +262,6 @@ export class PoliceManager {
           0,
           this.world.policeStationSpawn.z + offsetZ,
         ),
-        false,
         k,
       );
     }
@@ -252,7 +271,7 @@ export class PoliceManager {
     if (cop.destroyed) return false;
     cop.hp = Math.max(0, cop.hp - amount);
     cop.isChasing = true;
-    cop.alertTimer = 9.0;
+    cop.alertTimer = POLICE_CHASE_PERSIST_SEC;
     this.bus.emit('floatingText', {
       worldPos: cop.pos.clone().add(new THREE.Vector3(0, 2.0, 0)),
       text: `-${Math.round(amount)}`,
@@ -262,7 +281,7 @@ export class PoliceManager {
     if (cop.hp <= 0) {
       cop.destroyed = true;
       cop.mesh.visible = false;
-      cop.respawnTimer = cop.isTeaGuard ? 16.0 : 12.0;
+      cop.respawnTimer = 12.0;
       this.copsDestroyed += 1;
       this.copsJuked += 1;
       this.sound.playExplosionBoom();
@@ -323,17 +342,14 @@ export class PoliceManager {
           cop.speed = 0;
           cop.isChasing = false;
           cop.alertTimer = 0;
-          if (cop.isTeaGuard) {
-            cop.pos.set(-96, 0, -34);
-            cop.yaw = 0;
-          } else {
-            cop.pos.set(
-              this.world.policeStationSpawn.x + (Math.random() - 0.5) * 6,
-              0,
-              this.world.policeStationSpawn.z,
-            );
-            cop.yaw = Math.PI;
-          }
+          cop.pos.set(
+            this.world.policeStationSpawn.x + (Math.random() - 0.5) * 6,
+            0,
+            this.world.policeStationSpawn.z,
+          );
+          cop.yaw = Math.PI;
+          cop.patrolGoalNodeId = this.pickWholeMapPatrolNode(cop.pos, this.getClaimedPatrolIds(cop));
+          cop.patrolStallTimer = 0;
           cop.mesh.position.copy(cop.pos);
           cop.mesh.rotation.y = cop.yaw;
           cop.mesh.visible = true;
@@ -346,34 +362,24 @@ export class PoliceManager {
       const distToPlayer = cop.pos.distanceTo(player.position);
       const sameElevation = Math.abs(player.position.y - cop.pos.y) < 1.6;
 
-      // Vicinity pursuit state update
-      if (cop.isTeaGuard) {
-        const distPlayerTea = Math.hypot(
-          player.position.x - this.world.teaShopPickupPos.x,
-          player.position.z - this.world.teaShopPickupPos.z,
-        );
-        cop.isChasing = !playerInvisible && sameElevation && distPlayerTea <= 38;
-        cop.alertTimer = cop.isChasing ? 5.0 : 0;
-      } else {
-        const los = this.world.hasLineOfSight(
-          cop.pos.x,
-          cop.pos.z,
-          player.position.x,
-          player.position.z,
-          1.2,
-        );
-        if (!playerInvisible && sameElevation && ((los && distToPlayer <= 48) || distToPlayer <= 30)) {
-          cop.isChasing = true;
-          cop.alertTimer = 7.5;
-        } else if (cop.isChasing) {
-          if (!playerInvisible && distToPlayer <= 65) {
-            cop.alertTimer = Math.max(cop.alertTimer, 4.5);
-          } else {
-            cop.alertTimer -= dt;
-            if (playerInvisible || cop.alertTimer <= 0) {
-              cop.isChasing = false;
-              cop.alertTimer = 0;
-            }
+      // Detection circle & 10s out-of-circle chase persistence
+      const inDetectCircle = !playerInvisible && sameElevation && distToPlayer <= POLICE_DETECT_RADIUS;
+      if (inDetectCircle) {
+        cop.isChasing = true;
+        cop.alertTimer = POLICE_CHASE_PERSIST_SEC;
+      } else if (cop.isChasing) {
+        if (playerInvisible) {
+          cop.isChasing = false;
+          cop.alertTimer = 0;
+          cop.patrolGoalNodeId = this.pickWholeMapPatrolNode(cop.pos, this.getClaimedPatrolIds(cop));
+          cop.patrolStallTimer = 0;
+        } else {
+          cop.alertTimer -= dt;
+          if (cop.alertTimer <= 0) {
+            cop.isChasing = false;
+            cop.alertTimer = 0;
+            cop.patrolGoalNodeId = this.pickWholeMapPatrolNode(cop.pos, this.getClaimedPatrolIds(cop));
+            cop.patrolStallTimer = 0;
           }
         }
       }
@@ -430,42 +436,29 @@ export class PoliceManager {
         cop.tarExposure = Math.max(0, cop.tarExposure - dt * 1.8);
       }
 
-      // Target selection: Dedicated Tea Guard patrols Tea Shop; Patrol units spread across town until player enters vicinity
+      // Target selection: Patrol units roam map-wide road nodes until chasing the player
       let targetX = player.position.x;
       let targetZ = player.position.z;
-      let isIdling = false;
 
-      if (cop.isTeaGuard) {
-        if (!cop.isChasing) {
-          const distSelfTea = Math.hypot(
-            cop.pos.x - this.world.teaShopPickupPos.x,
-            cop.pos.z - this.world.teaShopPickupPos.z,
-          );
-          targetX = this.world.teaShopPickupPos.x + Math.sin(this.sirenFlashTimer * 0.7) * 5;
-          targetZ = this.world.teaShopPickupPos.z + 4;
-          if (distSelfTea < 7) isIdling = true;
-        }
-      } else if (!cop.isChasing) {
-        const [ax, az] = PATROL_ANCHORS[cop.patrolAnchorIndex % PATROL_ANCHORS.length];
-        const distFromAnchor = Math.hypot(ax - cop.pos.x, az - cop.pos.z);
-        if (distFromAnchor > 72) {
-          const wp = this.world.getNextRoadWaypoint(cop.pos.x, cop.pos.z, ax, az);
-          targetX = wp.x;
-          targetZ = wp.z;
+      if (!cop.isChasing) {
+        let goalNode = this.world.roadNodes[cop.patrolGoalNodeId] ?? this.world.roadNodes[0];
+        const distToGoal = Math.hypot(goalNode.x - cop.pos.x, goalNode.z - cop.pos.z);
+
+        if (cop.speed < 3.5 || cop.reverseTimer > 0) {
+          cop.patrolStallTimer += dt;
         } else {
-          const node = this.world.roadNodes[cop.wanderNodeId] ?? this.world.roadNodes[0];
-          if (Math.hypot(node.x - cop.pos.x, node.z - cop.pos.z) < 9.5 && node.neighbors.length > 0) {
-            const localNeighbors = node.neighbors.filter((nid) => {
-              const cand = this.world.roadNodes[nid];
-              return cand && Math.hypot(cand.x - ax, cand.z - az) <= 84;
-            });
-            const pool = localNeighbors.length > 0 ? localNeighbors : node.neighbors;
-            cop.wanderNodeId = pool[Math.floor(Math.random() * pool.length)];
-          }
-          const dest = this.world.roadNodes[cop.wanderNodeId] ?? node;
-          targetX = dest.x;
-          targetZ = dest.z;
+          cop.patrolStallTimer = Math.max(0, cop.patrolStallTimer - dt * 0.5);
         }
+
+        if (distToGoal < PATROL_ARRIVAL_RADIUS || cop.patrolStallTimer >= PATROL_STALL_SEC) {
+          cop.patrolGoalNodeId = this.pickWholeMapPatrolNode(cop.pos, this.getClaimedPatrolIds(cop));
+          cop.patrolStallTimer = 0;
+          goalNode = this.world.roadNodes[cop.patrolGoalNodeId] ?? goalNode;
+        }
+
+        const wp = this.world.getNextRoadWaypoint(cop.pos.x, cop.pos.z, goalNode.x, goalNode.z);
+        targetX = wp.x;
+        targetZ = wp.z;
       } else {
         const los = this.world.hasLineOfSight(
           cop.pos.x,
@@ -519,11 +512,11 @@ export class PoliceManager {
 
         const cornerSpeedFactor = Math.abs(yawErr) > 0.75 ? 0.78 : 1.0;
         const crateFactor = cop.crateSlowTimer > 0 ? 0.55 : 1.0;
-        const wanderFactor = isIdling ? 0.25 : !cop.isChasing ? 0.68 : 1.0;
-        const targetSpd = maxCopSpeed * cornerSpeedFactor * tarFactor * crateFactor * wanderFactor;
+        const patrolFactor = cop.isChasing ? 1.0 : 0.68;
+        const targetSpd = maxCopSpeed * cornerSpeedFactor * tarFactor * crateFactor * patrolFactor;
         cop.speed = THREE.MathUtils.lerp(cop.speed, targetSpd, dt * (tarFactor < 1 ? 5.5 : 2.4));
 
-        if (!isIdling && cop.speed < 1.5 && distToPlayer > 5) {
+        if (cop.speed < 1.5 && (!cop.isChasing || distToPlayer > 5)) {
           cop.stuckTimer += dt;
           if (cop.stuckTimer > 1.35) {
             cop.stuckTimer = 0;

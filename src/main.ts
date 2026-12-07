@@ -279,7 +279,6 @@ class SikeKarGame {
       copHp: this.police.units.map((u) => ({
         hp: Math.round(u.hp),
         destroyed: u.destroyed,
-        teaGuard: u.isTeaGuard,
         chasing: u.isChasing,
       })),
       bustedProgress: Number(this.police.bustedProgress.toFixed(1)),

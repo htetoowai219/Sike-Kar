@@ -1546,11 +1546,6 @@ export class UIManager {
         ctx.beginPath();
         ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
         ctx.fill();
-        if (cop.isTeaGuard) {
-          ctx.strokeStyle = '#e5a93b';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
       }
     }
 
