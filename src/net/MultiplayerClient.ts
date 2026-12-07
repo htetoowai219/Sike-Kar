@@ -72,8 +72,7 @@ export class MultiplayerClient {
   }
 
   private resolveWsUrl(): string {
-    const meta = import.meta as ImportMeta & { env?: { VITE_WS_URL?: string } };
-    const envUrl = meta.env?.VITE_WS_URL?.trim();
+    const envUrl = (import.meta.env.VITE_WS_URL ?? '').trim();
     if (envUrl) return envUrl;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${window.location.host}/ws`;
