@@ -79,6 +79,8 @@ export interface CopHpBarData {
 export interface UIActions {
   onOpenSetup: () => void;
   onOpenMultiplayer: () => void;
+  onOpenTutorial: () => void;
+  onCloseTutorial: () => void;
   onOpenGuide: () => void;
   onCloseGuide: () => void;
   onOpenSettings: () => void;
@@ -121,6 +123,16 @@ const SVG_VOLUME_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 
 const SVG_PAUSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`;
 const SVG_FULLSCREEN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5v2H6v3H4zm14-3h-3V4h5v5h-2V6zM6 15v3h3v2H4v-5h2zm12 3v-3h2v5h-5v-2h3z"/></svg>`;
 const SVG_EXIT_FULLSCREEN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4V7h3V4h2zm6 0h2v3h3v2h-5V4zM4 15h5v5H7v-3H4v-2zm11 0h5v2h-3v3h-2v-5z"/></svg>`;
+const SVG_TUTORIAL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"/></svg>`;
+
+const TUTORIAL_SLIDE_TITLES = [
+  'CONTROLS',
+  'GAME OBJECTIVE',
+  'ABILITIES',
+  'ON THE MAP',
+  'SINGLEPLAYER',
+  'MULTIPLAYER!',
+] as const;
 
 export class UIManager {
   private readonly root: HTMLElement;
@@ -201,9 +213,28 @@ export class UIManager {
 
   private readonly bellBtn: HTMLButtonElement;
   private readonly rearViewBtn: HTMLButtonElement;
+  private readonly hudTutorialBtn: HTMLButtonElement;
   private readonly hudMuteBtn: HTMLButtonElement;
   private readonly hudPauseBtn: HTMLButtonElement;
   private readonly hudFullscreenBtn: HTMLButtonElement;
+
+  private readonly tutorialOverlayEl: HTMLElement;
+  private readonly tutorialShellEl: HTMLElement;
+  private readonly tutorialStepEl: HTMLElement;
+  private readonly tutorialTitleEl: HTMLElement;
+  private readonly tutorialStageEl: HTMLElement;
+  private readonly tutorialSlides: HTMLElement[];
+  private readonly tutorialDots: HTMLButtonElement[];
+  private readonly tutorialBackBtn: HTMLButtonElement;
+  private readonly tutorialNextBtn: HTMLButtonElement;
+  private readonly tutorialSkipBtn: HTMLButtonElement;
+  private tutorialReturnFocus: HTMLElement | null = null;
+  private tutorialOpen = false;
+  private tutorialSlideIndex = 0;
+  private pendingFirstVisitTutorial = false;
+  private tutorialSwipeStartX = 0;
+  private tutorialSwipeStartY = 0;
+  private tutorialSwipeActive = false;
 
   private readonly radarFrameEl: HTMLElement;
   private readonly minimapCanvas: HTMLCanvasElement;
@@ -410,9 +441,25 @@ export class UIManager {
 
     this.bellBtn = this.q('#btn-bell') as HTMLButtonElement;
     this.rearViewBtn = this.q('#btn-rearview') as HTMLButtonElement;
+    this.hudTutorialBtn = this.q('#btn-hud-tutorial') as HTMLButtonElement;
     this.hudMuteBtn = this.q('#btn-hud-mute') as HTMLButtonElement;
     this.hudPauseBtn = this.q('#btn-hud-pause') as HTMLButtonElement;
     this.hudFullscreenBtn = this.q('#btn-hud-fullscreen') as HTMLButtonElement;
+
+    this.tutorialOverlayEl = this.q('#screen-tutorial');
+    this.tutorialShellEl = this.q('.tutorial-shell');
+    this.tutorialStepEl = this.q('#tut-step-badge');
+    this.tutorialTitleEl = this.q('#tut-slide-title');
+    this.tutorialStageEl = this.q('#tut-stage');
+    this.tutorialSlides = Array.from(
+      this.tutorialStageEl.querySelectorAll<HTMLElement>('.tut-slide'),
+    );
+    this.tutorialDots = Array.from(
+      this.tutorialOverlayEl.querySelectorAll<HTMLButtonElement>('.tut-dot'),
+    );
+    this.tutorialBackBtn = this.q('#btn-tut-back') as HTMLButtonElement;
+    this.tutorialNextBtn = this.q('#btn-tut-next') as HTMLButtonElement;
+    this.tutorialSkipBtn = this.q('#btn-tut-skip') as HTMLButtonElement;
 
     this.radarFrameEl = this.q('.radar-frame');
     this.minimapCanvas = this.q('#minimap') as HTMLCanvasElement;
@@ -684,6 +731,15 @@ export class UIManager {
             <button type="button" class="util-btn mobile-only-inline" id="btn-hud-fullscreen" title="Fullscreen">
               ${SVG_FULLSCREEN}
             </button>
+            <button
+              type="button"
+              class="util-btn"
+              id="btn-hud-tutorial"
+              title="How to Play"
+              aria-label="How to Play"
+            >
+              ${SVG_TUTORIAL}
+            </button>
             <button type="button" class="util-btn" id="btn-hud-mute" title="Mute Sound (N)">
               ${SVG_VOLUME_ON}
             </button>
@@ -805,6 +861,7 @@ export class UIManager {
               <button type="button" class="t-btn t-btn-primary t-btn-lg" id="btn-landing-play">PLAY</button>
               <button type="button" class="t-btn t-btn-jade t-btn-lg" id="btn-landing-mp">MULTIPLAYER</button>
             </div>
+            <button type="button" class="t-btn t-btn-tutorial" id="btn-landing-tutorial">TUTORIAL</button>
             <div class="ticket-sub-btns">
               <button type="button" class="t-btn" id="btn-landing-guide">GUIDE</button>
               <button type="button" class="t-btn" id="btn-landing-settings">SETTINGS</button>
@@ -1156,6 +1213,312 @@ export class UIManager {
         </div>
       </section>
 
+      <!-- Multi-Step Visual Tutorial Modal -->
+      <section
+        class="overlay-screen tutorial-overlay hidden"
+        id="screen-tutorial"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tut-slide-title"
+      >
+        <div class="ticket-shell tutorial-shell" tabindex="-1">
+          <div class="tut-header">
+            <span class="tut-step-badge" id="tut-step-badge">1 / 6</span>
+            <h2 class="tut-title" id="tut-slide-title" aria-live="polite">CONTROLS</h2>
+            <button type="button" class="t-btn t-btn-sm tut-skip-btn" id="btn-tut-skip">SKIP</button>
+          </div>
+
+          <div class="tut-stage" id="tut-stage">
+            <!-- Slide 1: Controls -->
+            <div class="tut-slide" data-slide="0">
+              <div class="tut-controls-grid">
+                <div class="tut-col tut-col-pc">
+                  <div class="tut-col-label">ON PC</div>
+                  <div class="tut-pc-row">
+                    <div class="tut-pc-copy"><strong>WASD</strong> to Move</div>
+                    <div class="tut-media tut-icon-box" data-fallback="W A S D">
+                      <img src="/assets/tutorial/wasd-keys.webp" alt="WASD Keys" draggable="false" />
+                      <span class="tut-fallback-label">W A S D</span>
+                    </div>
+                  </div>
+                  <div class="tut-pc-row">
+                    <div class="tut-pc-copy">Hold <strong>SPACE</strong> or <strong>RIGHT CLICK</strong> to DRIFT!!</div>
+                    <div class="tut-drift-icons">
+                      <div class="tut-media tut-icon-box tut-icon-sm" data-fallback="SPACE">
+                        <img src="/assets/tutorial/spacebar-key.webp" alt="Spacebar Key" draggable="false" />
+                        <span class="tut-fallback-label">SPACE</span>
+                      </div>
+                      <span class="tut-or">OR</span>
+                      <div class="tut-media tut-icon-box tut-icon-sm" data-fallback="R-CLICK">
+                        <img src="/assets/tutorial/right-click-mouse.webp" alt="Right Click Mouse" draggable="false" />
+                        <span class="tut-fallback-label">R-CLICK</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tut-col tut-col-mobile">
+                  <div class="tut-col-label">ON MOBILE</div>
+                  <p class="tut-sub-copy">Pick <strong>Joystick</strong> or <strong>Buttons</strong> for CONTROL</p>
+                  <div class="tut-mobile-compare">
+                    <div class="tut-mobile-card">
+                      <div class="tut-media tut-mobile-box" data-fallback="JOYSTICK">
+                        <img src="/assets/tutorial/mobile-joystick.webp" alt="Mobile Joystick" draggable="false" />
+                        <span class="tut-fallback-label">JOYSTICK</span>
+                      </div>
+                      <span class="tut-mobile-tag">JOYSTICK</span>
+                    </div>
+                    <span class="tut-vs">VS</span>
+                    <div class="tut-mobile-card">
+                      <div class="tut-media tut-mobile-box" data-fallback="BUTTONS">
+                        <img src="/assets/tutorial/mobile-buttons.webp" alt="Mobile Buttons" draggable="false" />
+                        <span class="tut-fallback-label">BUTTONS</span>
+                      </div>
+                      <span class="tut-mobile-tag">BUTTONS</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="tut-tip-bar">
+                <img src="/assets/ui/drift.webp" alt="" draggable="false" />
+                <span>Drifting Gives a Speed Boost!</span>
+              </div>
+            </div>
+
+            <!-- Slide 2: Game Objective -->
+            <div class="tut-slide hidden" data-slide="1">
+              <p class="tut-lead">PICK UP passengers and DROP them OFF to earn FAREs</p>
+              <div class="tut-obj-grid">
+                <div class="tut-obj-card">
+                  <div class="tut-media tut-shot-frame">
+                    <img src="/assets/tutorial/passenger.webp" alt="Passenger Pickup Zone" draggable="false" />
+                    <div class="tut-fallback-card">
+                      <img src="/assets/ui/passenger.webp" alt="" draggable="false" />
+                      <span>PASSENGER ZONE</span>
+                    </div>
+                  </div>
+                  <div class="tut-obj-cap">
+                    <strong>PASSENGER</strong>
+                    <span>Pull into the glowing pickup zone &amp; press F</span>
+                  </div>
+                </div>
+                <div class="tut-obj-card">
+                  <div class="tut-media tut-shot-frame">
+                    <img src="/assets/tutorial/dropoff.webp" alt="Drop-off Zone" draggable="false" />
+                    <div class="tut-fallback-card">
+                      <img src="/assets/ui/passenger.webp" alt="" draggable="false" />
+                      <span>DROP-OFF ZONE</span>
+                    </div>
+                  </div>
+                  <div class="tut-obj-cap">
+                    <strong>DROP-OFF ZONE</strong>
+                    <span>Follow the beacon to cash in your fare</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 3: Abilities -->
+            <div class="tut-slide hidden" data-slide="2">
+              <p class="tut-lead">Pick <strong>1 ABILITY</strong> before each match</p>
+              <div class="tut-abilities-grid">
+                <div class="tut-ability-col is-active">
+                  <div class="tut-ability-head">
+                    <span class="tut-kind-pill is-active">ACTIVE</span>
+                  </div>
+                  <p class="tut-ability-copy">Press <strong>'E'</strong> (PC) or tap the <strong>ABILITY ICON</strong> (Mobile) to activate</p>
+                  <div class="tut-icon-showcase is-active">
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/boom.webp" alt="Boom" draggable="false" />
+                      <span>Boom</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/jump.webp" alt="Jump" draggable="false" />
+                      <span>Jump</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/invisible.webp" alt="Invisible" draggable="false" />
+                      <span>Invisible</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/road-blocker.webp" alt="Road Blocker" draggable="false" />
+                      <span>Blocker</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tut-ability-col is-passive">
+                  <div class="tut-ability-head">
+                    <span class="tut-kind-pill is-passive">PASSIVE</span>
+                  </div>
+                  <p class="tut-ability-copy">Works automatically throughout the match or when certain conditions are met</p>
+                  <div class="tut-icon-showcase is-passive">
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/guardian.webp" alt="The Guardian" draggable="false" />
+                      <span>Guardian</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/godlike-drifter.webp" alt="Apex Drifter" draggable="false" />
+                      <span>Drifter</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/accelerate.webp" alt="Accelerate" draggable="false" />
+                      <span>Accelerate</span>
+                    </div>
+                    <div class="tut-skill-chip">
+                      <img src="/assets/skills/flash.webp" alt="The Flash" draggable="false" />
+                      <span>Flash</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 4: On The Map -->
+            <div class="tut-slide hidden" data-slide="3">
+              <div class="tut-map-rows">
+                <div class="tut-map-row">
+                  <div class="tut-map-copy">
+                    <strong class="tut-map-tag is-police">POLICE</strong>
+                    <p>ROAM the map and chase you on sight. Get caught and you are <strong>BUSTED!</strong></p>
+                  </div>
+                  <div class="tut-media tut-shot-strip">
+                    <img src="/assets/tutorial/police.webp" alt="Police Cruiser" draggable="false" />
+                    <div class="tut-fallback-card">
+                      <img src="/assets/ui/heat-badge.webp" alt="" draggable="false" />
+                      <span>POLICE PATROL</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tut-map-row">
+                  <div class="tut-map-copy">
+                    <strong class="tut-map-tag is-items">ITEMS</strong>
+                    <p>Random map pickups to escape police or sabotage other players in multiplayer. Press <strong>'Q'</strong> (PC) or tap the icon (Mobile) to use ITEMS</p>
+                  </div>
+                  <div class="tut-items-showcase">
+                    <div class="tut-item-chip">
+                      <img src="/assets/items/spikes.webp" alt="Spikes" draggable="false" />
+                      <span>Spikes</span>
+                    </div>
+                    <div class="tut-item-chip">
+                      <img src="/assets/items/barrel.webp" alt="Barrel" draggable="false" />
+                      <span>Barrel</span>
+                    </div>
+                    <div class="tut-item-chip">
+                      <img src="/assets/items/jammer.webp" alt="EMP" draggable="false" />
+                      <span>EMP</span>
+                    </div>
+                    <div class="tut-item-chip">
+                      <img src="/assets/items/rocket.webp" alt="Rocket" draggable="false" />
+                      <span>Rocket</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tut-map-row">
+                  <div class="tut-map-copy">
+                    <strong class="tut-map-tag is-tea">TEA &amp; OBSTACLES</strong>
+                    <p>Crashes drain HP. Grab <strong>Tea Cups</strong> to heal and reduce active ability cooldowns</p>
+                  </div>
+                  <div class="tut-tea-visual">
+                    <div class="tut-tea-badge">
+                      <img src="/assets/ui/laphet-yay.webp" alt="Laphet Yay Tea" draggable="false" />
+                    </div>
+                    <div class="tut-media tut-shot-strip">
+                      <img src="/assets/tutorial/tea-obstacles.webp" alt="Tea Cup and Street Obstacles" draggable="false" />
+                      <div class="tut-fallback-card">
+                        <img src="/assets/ui/laphet-yay.webp" alt="" draggable="false" />
+                        <span>TEA &amp; OBSTACLES</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 5: Singleplayer -->
+            <div class="tut-slide hidden" data-slide="4">
+              <p class="tut-lead">There Are Two Single Player Game Modes</p>
+              <div class="tut-sp-grid">
+                <div class="tut-sp-modes">
+                  <div class="tut-sp-mode">
+                    <div class="tut-sp-icon">
+                      <img src="/assets/ui/mode-survival.webp" alt="Survival Mode" draggable="false" />
+                    </div>
+                    <div class="tut-sp-copy">
+                      <strong>SURVIVAL</strong>
+                      <p>Reach the target fare before the timer runs out, then enter the <strong>Pagoda Portal</strong> to win.</p>
+                    </div>
+                  </div>
+                  <div class="tut-sp-divider"></div>
+                  <div class="tut-sp-mode">
+                    <div class="tut-sp-icon">
+                      <img src="/assets/ui/mode-infinite.webp" alt="Infinite Mode" draggable="false" />
+                    </div>
+                    <div class="tut-sp-copy">
+                      <strong>INFINITE</strong>
+                      <p>No timer. Rack up fares until you run out of <strong>LIVES</strong>.</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="tut-sp-portal">
+                  <div class="tut-media tut-shot-frame tut-portal-frame">
+                    <img src="/assets/tutorial/pagoda-portal.webp" alt="Pagoda Extraction Portal" draggable="false" />
+                    <div class="tut-fallback-card">
+                      <img src="/assets/ui/mode-survival.webp" alt="" draggable="false" />
+                      <span>PAGODA PORTAL</span>
+                    </div>
+                  </div>
+                  <span class="tut-portal-cap">PAGODA PORTAL</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Slide 6: Multiplayer -->
+            <div class="tut-slide hidden" data-slide="5">
+              <div class="tut-mp-hero">
+                <p class="tut-mp-tagline">YOU CAN LINK UP WITH YOUR FRIENDS AND PLAY TOGETHER.</p>
+                <p class="tut-mp-sub">Race to the target fare while sabotaging others along the way!</p>
+              </div>
+              <div class="tut-mp-grid">
+                <div class="tut-mp-card">
+                  <div class="tut-mp-mock">
+                    <span class="tut-mock-kicker">ROOM CODE</span>
+                    <div class="tut-mock-code">YGN7</div>
+                    <span class="tut-mock-pill is-jade">COPY INVITE LINK</span>
+                  </div>
+                  <p class="tut-mp-copy"><strong>Create a room</strong><br />Share YOUR ROOM CODE to your friends</p>
+                </div>
+                <div class="tut-mp-card">
+                  <div class="tut-mp-mock">
+                    <span class="tut-mock-kicker">ENTER CODE</span>
+                    <div class="tut-mock-slots">
+                      <span>Y</span><span>G</span><span>N</span><span>7</span>
+                    </div>
+                    <span class="tut-mock-pill is-ochre">JOIN ROOM</span>
+                  </div>
+                  <p class="tut-mp-copy"><strong>Enter a ROOM CODE</strong><br />and JOIN your friend's ROOM</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tut-footer">
+            <button type="button" class="t-btn t-btn-sm tut-back-btn" id="btn-tut-back">BACK</button>
+            <div class="tut-dots" id="tut-dots" role="group" aria-label="Tutorial slides">
+              <button type="button" class="tut-dot active" data-tut-dot="0" aria-label="Slide 1: Controls" aria-current="step"></button>
+              <button type="button" class="tut-dot" data-tut-dot="1" aria-label="Slide 2: Game Objective"></button>
+              <button type="button" class="tut-dot" data-tut-dot="2" aria-label="Slide 3: Abilities"></button>
+              <button type="button" class="tut-dot" data-tut-dot="3" aria-label="Slide 4: On The Map"></button>
+              <button type="button" class="tut-dot" data-tut-dot="4" aria-label="Slide 5: Singleplayer"></button>
+              <button type="button" class="tut-dot" data-tut-dot="5" aria-label="Slide 6: Multiplayer"></button>
+            </div>
+            <button type="button" class="t-btn t-btn-primary t-btn-sm tut-next-btn" id="btn-tut-next">NEXT</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Mobile Landscape Gate (Portrait blocker when platformMode === 'mobile') -->
       <section
         class="overlay-screen mobile-gate-overlay hidden"
@@ -1266,8 +1629,79 @@ export class UIManager {
   private bindUIEvents(): void {
     this.q('#btn-landing-play').addEventListener('click', () => this.actions.onOpenSetup());
     this.q('#btn-landing-mp').addEventListener('click', () => this.actions.onOpenMultiplayer());
+    this.q('#btn-landing-tutorial').addEventListener('click', () => this.actions.onOpenTutorial());
     this.q('#btn-landing-guide').addEventListener('click', () => this.actions.onOpenGuide());
     this.q('#btn-landing-settings').addEventListener('click', () => this.actions.onOpenSettings());
+
+    this.hudTutorialBtn.addEventListener('click', () => this.actions.onOpenTutorial());
+    this.tutorialSkipBtn.addEventListener('click', () => this.actions.onCloseTutorial());
+    this.tutorialBackBtn.addEventListener('click', () => this.stepTutorial(-1));
+    this.tutorialNextBtn.addEventListener('click', () => {
+      if (this.isTutorialLastSlide()) {
+        this.actions.onCloseTutorial();
+      } else {
+        this.stepTutorial(1);
+      }
+    });
+    for (const dot of this.tutorialDots) {
+      dot.addEventListener('click', () => {
+        const idx = Number(dot.dataset.tutDot);
+        if (!Number.isNaN(idx)) {
+          this.setTutorialSlide(idx);
+        }
+      });
+    }
+    this.tutorialOverlayEl
+      .querySelectorAll<HTMLImageElement>('.tut-media > img')
+      .forEach((img) => {
+        const markFallback = () => {
+          img.closest('.tut-media')?.classList.add('is-fallback');
+        };
+        img.addEventListener('error', markFallback);
+        if (img.complete && img.naturalWidth === 0) {
+          markFallback();
+        }
+      });
+    this.tutorialStageEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!this.tutorialOpen || e.touches.length !== 1) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button')) return;
+        this.tutorialSwipeActive = true;
+        this.tutorialSwipeStartX = e.touches[0].clientX;
+        this.tutorialSwipeStartY = e.touches[0].clientY;
+      },
+      { passive: true },
+    );
+    this.tutorialStageEl.addEventListener(
+      'touchend',
+      (e) => {
+        if (!this.tutorialSwipeActive || !this.tutorialOpen) return;
+        this.tutorialSwipeActive = false;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        const dx = touch.clientX - this.tutorialSwipeStartX;
+        const dy = touch.clientY - this.tutorialSwipeStartY;
+        if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          if (dx < 0) {
+            if (!this.isTutorialLastSlide()) {
+              this.stepTutorial(1);
+            }
+          } else {
+            this.stepTutorial(-1);
+          }
+        }
+      },
+      { passive: true },
+    );
+    this.tutorialStageEl.addEventListener('touchcancel', () => {
+      this.tutorialSwipeActive = false;
+    });
+    this.tutorialOverlayEl.addEventListener('keydown', (e) => {
+      if (!this.tutorialOpen || e.key !== 'Tab') return;
+      this.trapTutorialFocus(e);
+    });
 
     this.q('#btn-setup-back').addEventListener('click', () => this.actions.onBackToLanding());
     this.q('#btn-setup-start').addEventListener('click', () => this.actions.onStartGame());
@@ -1814,7 +2248,7 @@ export class UIManager {
   private syncTouchVisibility(): void {
     const isMobile = this.currentSettings?.platformMode === 'mobile';
     this.touchController.setVisible(
-      this.currentState === 'playing' && isMobile && !this.mobileGateOpen,
+      this.currentState === 'playing' && isMobile && !this.mobileGateOpen && !this.tutorialOpen,
     );
   }
 
@@ -1904,6 +2338,17 @@ export class UIManager {
 
     this.syncTouchVisibility();
 
+    if (
+      this.pendingFirstVisitTutorial &&
+      !nextGateOpen &&
+      !showFullscreenPrompt &&
+      this.currentState === 'landing' &&
+      !this.tutorialOpen
+    ) {
+      this.pendingFirstVisitTutorial = false;
+      this.actions.onOpenTutorial();
+    }
+
     // Auto-pause Solo runs when rotating back to portrait; keep MP world live underneath
     if (
       nextGateOpen &&
@@ -1917,6 +2362,108 @@ export class UIManager {
 
   isMobileGateOpen(): boolean {
     return this.mobileGateOpen;
+  }
+
+  queueFirstVisitTutorial(): void {
+    this.pendingFirstVisitTutorial = true;
+    this.evaluateMobilePrompts();
+  }
+
+  openTutorial(slide = 0): void {
+    if (!this.tutorialOpen) {
+      const active = document.activeElement;
+      this.tutorialReturnFocus =
+        active instanceof HTMLElement && active !== document.body ? active : null;
+    }
+    this.pendingFirstVisitTutorial = false;
+    this.tutorialOpen = true;
+    this.setTutorialSlide(slide);
+    this.tutorialOverlayEl.classList.remove('hidden');
+    this.tutorialShellEl.focus({ preventScroll: true });
+    this.syncTouchVisibility();
+  }
+
+  closeTutorial(): void {
+    if (!this.tutorialOpen) return;
+    this.tutorialOpen = false;
+    this.tutorialSwipeActive = false;
+    this.tutorialOverlayEl.classList.add('hidden');
+    const returnFocus = this.tutorialReturnFocus;
+    this.tutorialReturnFocus = null;
+    this.syncTouchVisibility();
+    if (returnFocus?.isConnected && returnFocus.offsetParent !== null) {
+      returnFocus.focus({ preventScroll: true });
+    }
+  }
+
+  /** Keep keyboard focus inside the open tutorial dialog while Tab cycles through it. */
+  private trapTutorialFocus(e: KeyboardEvent): void {
+    const focusables = Array.from(
+      this.tutorialOverlayEl.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      this.tutorialShellEl.focus({ preventScroll: true });
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const activeInside = active instanceof HTMLElement && this.tutorialOverlayEl.contains(active);
+    if (e.shiftKey && (!activeInside || active === first || active === this.tutorialShellEl)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (!activeInside || active === last)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  isTutorialOpen(): boolean {
+    return this.tutorialOpen;
+  }
+
+  getTutorialSlideIndex(): number {
+    return this.tutorialSlideIndex;
+  }
+
+  isTutorialLastSlide(): boolean {
+    return this.tutorialSlideIndex >= this.tutorialSlides.length - 1;
+  }
+
+  stepTutorial(delta: number): void {
+    if (!this.tutorialOpen) return;
+    this.setTutorialSlide(this.tutorialSlideIndex + delta);
+  }
+
+  private setTutorialSlide(index: number): void {
+    const count = this.tutorialSlides.length;
+    const clamped = Math.max(0, Math.min(count - 1, index));
+    this.tutorialSlideIndex = clamped;
+
+    this.tutorialSlides.forEach((el, idx) => {
+      el.classList.toggle('hidden', idx !== clamped);
+    });
+    this.tutorialDots.forEach((dot, idx) => {
+      const active = idx === clamped;
+      dot.classList.toggle('active', active);
+      if (active) {
+        dot.setAttribute('aria-current', 'step');
+      } else {
+        dot.removeAttribute('aria-current');
+      }
+    });
+
+    this.tutorialStepEl.textContent = `${clamped + 1} / ${count}`;
+    this.tutorialTitleEl.textContent = TUTORIAL_SLIDE_TITLES[clamped] ?? 'TUTORIAL';
+
+    const isFirst = clamped === 0;
+    const isLast = clamped === count - 1;
+    this.tutorialBackBtn.disabled = isFirst;
+    this.tutorialBackBtn.classList.toggle('is-hidden-slot', isFirst);
+    this.tutorialNextBtn.textContent = isLast ? 'GOT IT!' : 'NEXT';
   }
 
   private subscribeBus(): void {
@@ -2642,7 +3189,7 @@ export class UIManager {
   }
 
   getTouchInput(): TouchInputSnapshot {
-    if (this.mobileGateOpen) {
+    if (this.mobileGateOpen || this.tutorialOpen) {
       return { throttle: 0, brake: 0, steer: 0, drift: false, lookBack: false, accelHeld: false };
     }
     return this.touchController.sample();
@@ -2670,6 +3217,10 @@ export class UIManager {
     this.copHpLayerEl.classList.toggle('hidden', state !== 'playing');
     this.mpNameplateLayerEl.classList.toggle('hidden', !inRun || this.sessionMode !== 'multiplayer');
     this.floatingLayerEl.classList.toggle('hidden', !inRun);
+
+    if (this.tutorialOpen && (state === 'gameover' || (state !== 'landing' && state !== 'playing'))) {
+      this.actions.onCloseTutorial();
+    }
 
     this.evaluateMobilePrompts();
 

@@ -54,6 +54,23 @@ import { CopHpBarData, UIManager } from './ui/UIManager';
 
 const SETTINGS_STORAGE_KEY = 'sike_kar_settings_v3';
 const MP_NAME_STORAGE_KEY = 'sike_kar_mp_name';
+const TUTORIAL_SEEN_STORAGE_KEY = 'sike_kar_tutorial_seen_v1';
+
+function hasSeenTutorial(): boolean {
+  try {
+    return window.localStorage.getItem(TUTORIAL_SEEN_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markTutorialSeen(): void {
+  try {
+    window.localStorage.setItem(TUTORIAL_SEEN_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadSavedMpName(): string {
   try {
@@ -166,6 +183,7 @@ class SikeKarGame {
 
   private state: GameState = 'landing';
   private sessionMode: SessionMode = 'solo';
+  private tutorialPausedSolo = false;
   private guideReturnState: 'landing' | 'paused' = 'landing';
   private settingsReturnState: 'landing' | 'paused' = 'landing';
   private settings: GameSettings = loadSavedSettings();
@@ -275,6 +293,8 @@ class SikeKarGame {
     this.ui = new UIManager(uiRootEl, this.bus, {
       onOpenSetup: () => this.openScreen('setup'),
       onOpenMultiplayer: () => this.openMultiplayerEntry(),
+      onOpenTutorial: () => this.openTutorial(),
+      onCloseTutorial: () => this.closeTutorial(),
       onOpenGuide: () => {
         this.guideReturnState = this.state === 'paused' ? 'paused' : 'landing';
         this.openScreen('guide');
@@ -419,11 +439,16 @@ class SikeKarGame {
     );
     if (inviteRoomCode.length === 4) {
       this.openMultiplayerEntry(inviteRoomCode);
+    } else if (!hasSeenTutorial()) {
+      this.ui.queueFirstVisitTutorial();
     }
 
     window.__SIKE_KAR_DEBUG__ = () => ({
       state: this.state,
       sessionMode: this.sessionMode,
+      tutorialOpen: this.ui.isTutorialOpen(),
+      tutorialSlide: this.ui.getTutorialSlideIndex(),
+      tutorialPausedSolo: this.tutorialPausedSolo,
       mpRoomCode: this.mp.getRoom()?.code ?? null,
       mpRivalsCount: this.remotePlayers.getRivalCount(),
       fps: Math.round(this.fps),
@@ -545,6 +570,26 @@ class SikeKarGame {
 
       const code = e.code;
 
+      if (this.ui.isTutorialOpen()) {
+        if (code === 'Escape') {
+          e.preventDefault();
+          this.closeTutorial();
+        } else if (code === 'ArrowRight' || code === 'Enter') {
+          e.preventDefault();
+          if (this.ui.isTutorialLastSlide()) {
+            this.closeTutorial();
+          } else {
+            this.ui.stepTutorial(1);
+          }
+        } else if (code === 'ArrowLeft') {
+          e.preventDefault();
+          this.ui.stepTutorial(-1);
+        } else if (code === 'Space') {
+          e.preventDefault();
+        }
+        return;
+      }
+
       if (code === 'Space' && this.state === 'playing' && this.ui.isRoadBlockerTargetMode()) {
         e.preventDefault();
         this.ui.confirmPendingRoadBlocker();
@@ -600,10 +645,11 @@ class SikeKarGame {
         this.state === 'playing' &&
         this.settings.platformMode === 'pc' &&
         !this.ui.isFullMapOpen() &&
-        !this.ui.isMobileGateOpen()
+        !this.ui.isMobileGateOpen() &&
+        !this.ui.isTutorialOpen()
       ) {
         const target = e.target as HTMLElement | null;
-        if (target?.closest('button, input, textarea, .radar-frame, .full-map-overlay')) {
+        if (target?.closest('button, input, textarea, .radar-frame, .full-map-overlay, .tutorial-overlay')) {
           return;
         }
         this.sound.unlock();
@@ -619,7 +665,8 @@ class SikeKarGame {
       if (
         this.state === 'playing' &&
         this.settings.platformMode === 'pc' &&
-        !this.ui.isFullMapOpen()
+        !this.ui.isFullMapOpen() &&
+        !this.ui.isTutorialOpen()
       ) {
         e.preventDefault();
       }
@@ -1442,8 +1489,38 @@ class SikeKarGame {
     this.sikeKarMesh.triggerBellAnimation();
   }
 
+  private openTutorial(): void {
+    this.rightMouseDrift = false;
+    this.keys.clear();
+    this.bellQueued = false;
+    this.skillQueued = false;
+    this.itemQueued = false;
+    this.interactQueued = false;
+    if (this.state === 'playing') {
+      this.skills.cancelRoadBlockerTargeting();
+      this.ui.closeFullMap();
+      if (this.sessionMode === 'solo') {
+        this.tutorialPausedSolo = true;
+        this.sound.updateContinuous(0.016, 0, 0, 999, false);
+      }
+    }
+    this.ui.openTutorial(0);
+  }
+
+  private closeTutorial(): void {
+    markTutorialSeen();
+    this.ui.closeTutorial();
+    if (this.tutorialPausedSolo) {
+      this.tutorialPausedSolo = false;
+      if (this.state === 'playing' && !this.ui.isMobileGateOpen()) {
+        this.lastTimestamp = performance.now();
+      }
+    }
+  }
+
   private pauseGame(): void {
     if (this.state !== 'playing') return;
+    this.tutorialPausedSolo = false;
     this.rightMouseDrift = false;
     this.skills.cancelRoadBlockerTargeting();
     this.ui.closeFullMap();
@@ -1460,6 +1537,7 @@ class SikeKarGame {
   }
 
   private triggerGameOver(reason: GameOverReason): void {
+    this.tutorialPausedSolo = false;
     this.rightMouseDrift = false;
     this.soloRespawning = false;
     this.soloRespawnSecLeft = 0;
@@ -1723,7 +1801,8 @@ class SikeKarGame {
 
     if (
       this.state === 'gameover' ||
-      (this.state === 'paused' && this.sessionMode === 'solo')
+      (this.state === 'paused' && this.sessionMode === 'solo') ||
+      (this.tutorialPausedSolo && this.state === 'playing' && this.sessionMode === 'solo')
     ) {
       this.renderer.render(this.scene, this.chaseCam.camera);
       return;
@@ -1731,7 +1810,7 @@ class SikeKarGame {
 
     const isMp = this.sessionMode === 'multiplayer';
     const mpOverlayOpen = isMp && (this.state === 'paused' || this.state === 'settings');
-    const inputSuppressed = mpOverlayOpen || this.ui.isMobileGateOpen();
+    const inputSuppressed = mpOverlayOpen || this.ui.isMobileGateOpen() || this.ui.isTutorialOpen();
     const timeScale = isMp ? 1 : this.fx.getTimeScale();
     const dt = rawDt * timeScale;
     this.elapsedTime += dt;

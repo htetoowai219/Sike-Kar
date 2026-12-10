@@ -29,6 +29,7 @@ Out of scope for the current roadmap so phases stay focused:
 | 08 | Passive Abilities Roster & EMP Suppression | Verified | [08-passive-abilities-roster-and-emp-suppression.md](plans/08-passive-abilities-roster-and-emp-suppression.md) |
 | 09 | Visual & Game Juice Improvements | Verified | [09-visual-and-game-juice-improvements.md](plans/09-visual-and-game-juice-improvements.md) |
 | 10 | Map Zoom, Controls, Ability Tuning & Solo Difficulty | Verified | [10-map-zoom-controls-ability-tuning-and-solo-difficulty.md](plans/10-map-zoom-controls-ability-tuning-and-solo-difficulty.md) |
+| 11 | Multi-Step Visual Tutorial | Verified | [11-multi-step-visual-tutorial.md](plans/11-multi-step-visual-tutorial.md) |
 
 ---
 
@@ -160,3 +161,15 @@ Upgrade map navigation, PC/mobile controls, spell balance, and Solo replayabilit
   - [x] Add Solo Easy/Normal/Hard lives HUD and multiplayer-style `3.0s` respawn loop
 - [x] Verify phase: `/check verify Map Zoom, Controls, Ability Tuning & Solo Difficulty`
 Plan: [10-map-zoom-controls-ability-tuning-and-solo-difficulty.md](plans/10-map-zoom-controls-ability-tuning-and-solo-difficulty.md) · Code: `src/types.ts`, `src/shared/protocol.ts`, `src/net/MultiplayerClient.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/physics/SikeKarController.ts`, `src/skills/SkillManager.ts`, `src/entities/PoliceManager.ts`, `src/gameplay/ObjectiveManager.ts`, `src/ui/TouchController.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`
+
+### 11. Multi-Step Visual Tutorial · Verified
+Add a responsive 6-slide visual tutorial modal (Controls, Game Objective, Abilities, On The Map, Singleplayer, Multiplayer) styled in the game's teak/ochre `ticket-shell` theme while keeping the existing Street Manual as the detailed reference. Auto-open once for first-time players (skippable, persisted in `localStorage`) and make it re-openable from a dedicated `TUTORIAL` button on Landing (between the Play/Multiplayer row and Guide/Settings row) as well as an in-game `?` button, using generated PC control icons, existing skill/item/tea icons, and cropped in-game screenshots for gameplay scenes.
+**Done when:** First-time visitors automatically see the skippable 6-slide tutorial once (`localStorage`-gated) and never again unless re-opened; players can re-open it from the Landing `TUTORIAL` button and the in-game `?` button; all 6 slides navigate smoothly on PC and Mobile Landscape (Next/Back, progress dots, Skip, keyboard/swipe) with crisp control icons, existing ability/item icons, and in-game screenshots without clipping or overflow; and the existing Street Manual remains intact.
+- [x] Architect plan: `/architect Multi-Step Visual Tutorial`
+- [x] Build phase: `/develop Multi-Step Visual Tutorial`
+  - [x] Convert 5 `Assets/*.png` control icons and capture/crop 5 live 3D gameplay screenshots via browser playtest into `public/assets/tutorial/*.webp`
+  - [x] Wire `#screen-tutorial` modal shell, `sike_kar_tutorial_seen_v1` persistence, `?room=` skip, and mobile-prompt deferral
+  - [x] Add Landing `TUTORIAL` & HUD `?` entry points, Solo auto-pause/direct-resume, MP live-underneath, keyboard & swipe nav
+  - [x] Populate all 6 wireframe slide layouts (with Slide 6 CSS room cards & `onerror` fallbacks) and Desktop + Mobile Landscape responsive CSS
+- [x] Verify phase: `/check verify Multi-Step Visual Tutorial`
+Plan: [11-multi-step-visual-tutorial.md](plans/11-multi-step-visual-tutorial.md) · Code: `public/assets/tutorial/`, `src/ui/UIManager.ts`, `src/main.ts`, `src/style.css`

@@ -3902,3 +3902,1210 @@ body.mp-session .popup-stack {
     gap: 6px 12px;
   }
 }
+
+/* ============================================================
+   MULTI-STEP VISUAL TUTORIAL MODAL
+   ============================================================ */
+.t-btn-tutorial {
+  width: 100%;
+  border-color: var(--ochre-dark);
+  color: var(--ochre);
+  background: linear-gradient(180deg, rgba(229, 169, 59, 0.14), rgba(31, 26, 22, 0.92));
+  letter-spacing: 1.6px;
+}
+
+.t-btn-tutorial:hover {
+  border-color: var(--ochre);
+  color: var(--parchment);
+  background: linear-gradient(180deg, rgba(229, 169, 59, 0.24), rgba(39, 32, 27, 0.96));
+}
+
+.tutorial-overlay {
+  z-index: 42;
+  background-color: rgba(9, 7, 6, 0.82);
+  padding:
+    max(12px, env(safe-area-inset-top))
+    max(14px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(14px, env(safe-area-inset-left));
+}
+
+.tutorial-shell {
+  width: min(760px, 100%);
+  max-height: min(620px, calc(100dvh - 24px));
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  border-color: var(--ochre);
+  overflow: hidden;
+}
+
+.tutorial-shell:focus {
+  outline: none;
+}
+
+.tut-header {
+  display: grid;
+  grid-template-columns: 76px 1fr 76px;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+  flex-shrink: 0;
+}
+
+.tut-step-badge {
+  justify-self: start;
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 1.2px;
+  color: var(--ochre);
+  background: rgba(229, 169, 59, 0.12);
+  border: 1px solid var(--ochre-dark);
+  border-radius: 3px;
+  padding: 3px 8px;
+}
+
+.tut-title {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: 1.8px;
+  color: var(--parchment);
+  line-height: 1.05;
+}
+
+.tut-skip-btn {
+  justify-self: end;
+  min-width: 64px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.tut-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+}
+
+.tut-slide {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+/* Auto margins center the slide only while it fits; when it overflows they
+   collapse to 0 so the top stays reachable by scrolling (safe centering). */
+.tut-slide > :first-child {
+  margin-top: auto;
+}
+
+.tut-slide > :last-child {
+  margin-bottom: auto;
+}
+
+.tut-lead {
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--parchment);
+  letter-spacing: 0.4px;
+  line-height: 1.3;
+}
+
+.tut-lead strong {
+  color: var(--ochre);
+}
+
+/* Shared Media & Fallback */
+.tut-media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.tut-media > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.tut-fallback-label,
+.tut-fallback-card {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+  font-family: var(--font-display);
+  letter-spacing: 1px;
+  color: var(--ochre);
+  padding: 8px;
+}
+
+.tut-fallback-card img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+
+.tut-media.is-fallback > img {
+  display: none;
+}
+
+.tut-media.is-fallback .tut-fallback-label,
+.tut-media.is-fallback .tut-fallback-card {
+  display: flex;
+}
+
+/* Slide 1: Controls */
+.tut-controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  align-items: stretch;
+}
+
+.tut-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 6px;
+}
+
+.tut-col-pc {
+  border-right: 1px dashed var(--border);
+  padding-right: 18px;
+}
+
+.tut-col-label {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 1.5px;
+  color: var(--ochre);
+}
+
+.tut-pc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(12, 9, 7, 0.45);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+}
+
+.tut-pc-copy {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--parchment);
+  flex: 1 1 auto;
+}
+
+.tut-pc-copy strong {
+  color: var(--ochre);
+}
+
+.tut-icon-box {
+  width: 82px;
+  height: 68px;
+  flex-shrink: 0;
+  background: rgba(20, 17, 15, 0.72);
+  border: 1px solid rgba(229, 169, 59, 0.25);
+  border-radius: 5px;
+  padding: 4px;
+}
+
+.tut-icon-box > img {
+  object-fit: contain;
+}
+
+.tut-drift-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tut-icon-sm {
+  width: 58px;
+  height: 54px;
+}
+
+.tut-or,
+.tut-vs {
+  font-family: var(--font-display);
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: var(--ash);
+  flex-shrink: 0;
+}
+
+.tut-sub-copy {
+  text-align: center;
+  font-size: 13px;
+  color: var(--parchment);
+  line-height: 1.3;
+}
+
+.tut-sub-copy strong {
+  color: var(--ochre);
+}
+
+.tut-mobile-compare {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(12, 9, 7, 0.45);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+}
+
+.tut-mobile-card {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.tut-mobile-box {
+  width: 100%;
+  max-width: 112px;
+  height: 86px;
+  background: rgba(20, 17, 15, 0.72);
+  border: 1px solid rgba(229, 169, 59, 0.25);
+  border-radius: 5px;
+  padding: 5px;
+}
+
+.tut-mobile-box > img {
+  object-fit: contain;
+}
+
+.tut-mobile-tag {
+  font-family: var(--font-display);
+  font-size: 12px;
+  letter-spacing: 1.1px;
+  color: var(--parchment);
+}
+
+.tut-tip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: rgba(229, 169, 59, 0.12);
+  border: 1px solid var(--ochre-dark);
+  border-radius: 4px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 1.1px;
+  color: var(--ochre);
+}
+
+.tut-tip-bar img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+/* Slide 2: Game Objective */
+.tut-obj-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.tut-obj-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(12, 9, 7, 0.48);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.tut-shot-frame {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--soot);
+  border: 1.5px solid var(--border);
+  border-radius: 4px;
+}
+
+.tut-shot-frame > img {
+  object-fit: cover;
+}
+
+.tut-obj-cap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+}
+
+.tut-obj-cap strong {
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 1.3px;
+  color: var(--ochre);
+}
+
+.tut-obj-cap span {
+  font-size: 12px;
+  color: var(--ash);
+}
+
+/* Slide 3: Abilities */
+.tut-abilities-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.tut-ability-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px;
+  background: rgba(12, 9, 7, 0.5);
+  border-radius: 6px;
+  border: 1.5px solid var(--border);
+}
+
+.tut-ability-col.is-active {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.08);
+}
+
+.tut-ability-col.is-passive {
+  border-color: rgba(229, 169, 59, 0.65);
+  box-shadow: inset 0 0 18px rgba(229, 169, 59, 0.08);
+}
+
+.tut-ability-head {
+  display: flex;
+  justify-content: center;
+}
+
+.tut-kind-pill {
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 1.6px;
+  padding: 3px 12px;
+  border-radius: 3px;
+  border: 1.5px solid;
+}
+
+.tut-kind-pill.is-active {
+  color: var(--cyan);
+  border-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.tut-kind-pill.is-passive {
+  color: var(--ochre);
+  border-color: var(--ochre);
+  background: rgba(229, 169, 59, 0.14);
+}
+
+.tut-ability-copy {
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--parchment);
+  min-height: 36px;
+}
+
+.tut-ability-copy strong {
+  color: var(--ochre);
+}
+
+.tut-ability-col.is-active .tut-ability-copy strong {
+  color: var(--cyan);
+}
+
+.tut-icon-showcase {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 10px 8px;
+  background: rgba(20, 17, 15, 0.72);
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+
+.tut-skill-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.tut-skill-chip img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 5px;
+  padding: 3px;
+  background: rgba(12, 9, 7, 0.8);
+  border: 1.5px solid var(--border);
+}
+
+.tut-icon-showcase.is-active .tut-skill-chip img {
+  border-color: rgba(56, 189, 248, 0.75);
+}
+
+.tut-icon-showcase.is-passive .tut-skill-chip img {
+  border-color: rgba(229, 169, 59, 0.75);
+}
+
+.tut-skill-chip span {
+  font-size: 11px;
+  color: var(--ash);
+  text-align: center;
+}
+
+/* Slide 4: On The Map */
+.tut-map-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tut-map-row {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 12px;
+  background: rgba(12, 9, 7, 0.48);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.tut-map-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tut-map-tag {
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 1.3px;
+}
+
+.tut-map-tag.is-police {
+  color: #f87171;
+}
+
+.tut-map-tag.is-items {
+  color: var(--cyan);
+}
+
+.tut-map-tag.is-tea {
+  color: #4ade80;
+}
+
+.tut-map-copy p {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--parchment);
+}
+
+.tut-map-copy strong {
+  color: var(--ochre);
+}
+
+.tut-shot-strip {
+  width: 100%;
+  height: 82px;
+  background: var(--soot);
+  border: 1.5px solid var(--border);
+  border-radius: 4px;
+}
+
+.tut-shot-strip > img {
+  object-fit: cover;
+}
+
+.tut-items-showcase {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 7px 6px;
+  background: rgba(20, 17, 15, 0.75);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.tut-item-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.tut-item-chip img {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+}
+
+.tut-item-chip span {
+  font-size: 10.5px;
+  color: var(--ash);
+}
+
+.tut-tea-visual {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tut-tea-badge {
+  width: 64px;
+  height: 82px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(42, 157, 111, 0.14);
+  border: 1.5px solid rgba(42, 157, 111, 0.6);
+  border-radius: 4px;
+  padding: 6px;
+}
+
+.tut-tea-badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Slide 5: Singleplayer */
+.tut-sp-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 0.85fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.tut-sp-modes {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  background: rgba(12, 9, 7, 0.48);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 14px;
+}
+
+.tut-sp-mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tut-sp-icon {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 17, 15, 0.8);
+  border: 1.5px solid var(--ochre-dark);
+  border-radius: 6px;
+  padding: 6px;
+}
+
+.tut-sp-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tut-sp-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tut-sp-copy strong {
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 1.3px;
+  color: var(--ochre);
+}
+
+.tut-sp-copy p {
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--parchment);
+}
+
+.tut-sp-copy p strong {
+  font-family: var(--font-ui);
+  font-size: inherit;
+  letter-spacing: 0;
+  color: var(--ochre);
+}
+
+.tut-sp-divider {
+  height: 1px;
+  border-top: 1px dashed var(--border);
+}
+
+.tut-sp-portal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(12, 9, 7, 0.48);
+  border: 1px solid var(--ochre-dark);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.tut-portal-frame {
+  aspect-ratio: 4 / 3.8;
+  border-color: var(--ochre-dark);
+}
+
+.tut-portal-cap {
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 1.3px;
+  color: var(--ochre);
+}
+
+/* Slide 6: Multiplayer */
+.tut-mp-hero {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tut-mp-tagline {
+  font-family: var(--font-display);
+  font-size: 18px;
+  letter-spacing: 1.2px;
+  color: var(--ochre);
+}
+
+.tut-mp-sub {
+  font-size: 13.5px;
+  color: var(--parchment);
+}
+
+.tut-mp-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.tut-mp-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: rgba(12, 9, 7, 0.5);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 14px 12px;
+  text-align: center;
+}
+
+.tut-mp-mock {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px;
+  background: var(--teak);
+  border: 1.5px solid var(--border);
+  border-radius: 5px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.35);
+}
+
+.tut-mock-kicker {
+  font-size: 10px;
+  letter-spacing: 1.6px;
+  color: var(--ash);
+  font-weight: 700;
+}
+
+.tut-mock-code {
+  font-family: var(--font-display);
+  font-size: 28px;
+  letter-spacing: 6px;
+  color: var(--ochre);
+  padding-left: 6px;
+}
+
+.tut-mock-slots {
+  display: flex;
+  gap: 6px;
+}
+
+.tut-mock-slots span {
+  width: 34px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 20px;
+  color: var(--parchment);
+  background: var(--soot);
+  border: 1.5px solid var(--ochre-dark);
+  border-radius: 4px;
+}
+
+.tut-mock-pill {
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 1.2px;
+  padding: 4px 12px;
+  border-radius: 3px;
+  border: 1px solid;
+}
+
+.tut-mock-pill.is-jade {
+  background: rgba(42, 157, 111, 0.22);
+  border-color: var(--jade);
+  color: #86efac;
+}
+
+.tut-mock-pill.is-ochre {
+  background: rgba(229, 169, 59, 0.22);
+  border-color: var(--ochre);
+  color: var(--ochre);
+}
+
+.tut-mp-copy {
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--parchment);
+}
+
+.tut-mp-copy strong {
+  color: var(--ochre);
+}
+
+/* Tutorial Footer */
+.tut-footer {
+  display: grid;
+  grid-template-columns: 96px 1fr 112px;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  flex-shrink: 0;
+}
+
+.tut-back-btn {
+  justify-self: start;
+  min-width: 82px;
+}
+
+.tut-back-btn.is-hidden-slot {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.tut-next-btn {
+  justify-self: end;
+  min-width: 96px;
+}
+
+.tut-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* 32px hit area with a 10px visual dot (24px WCAG 2.5.8 minimum). */
+.tut-dot {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tut-dot::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--soot);
+  transform: translate(-50%, -50%);
+  transition: transform 0.14s ease, background-color 0.14s ease, width 0.14s ease, border-color 0.14s ease;
+}
+
+.tut-dot:hover::after {
+  border-color: var(--ochre);
+}
+
+.tut-dot:focus-visible {
+  outline: none;
+}
+
+.tut-dot:focus-visible::after {
+  outline: 2px solid var(--ochre);
+  outline-offset: 2px;
+}
+
+.tut-dot.active::after {
+  width: 24px;
+  background: var(--ochre);
+  border-color: var(--ochre);
+}
+
+/* Mobile Landscape & Compact Viewport Overrides */
+@media (max-height: 500px), (max-width: 720px) {
+  .tutorial-overlay {
+    padding:
+      max(6px, env(safe-area-inset-top))
+      max(10px, env(safe-area-inset-right))
+      max(6px, env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-left));
+  }
+
+  .tutorial-shell {
+    width: min(700px, 100%);
+    max-height: calc(100dvh - 12px);
+    padding: 10px 14px 9px;
+    gap: 7px;
+  }
+
+  .tut-header {
+    padding-bottom: 6px;
+    grid-template-columns: 64px 1fr 64px;
+  }
+
+  .tut-step-badge {
+    font-size: 11px;
+    padding: 2px 6px;
+  }
+
+  .tut-title {
+    font-size: 17px;
+    letter-spacing: 1.3px;
+  }
+
+  .tut-skip-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+    min-width: 54px;
+  }
+
+  .tut-slide {
+    gap: 7px;
+  }
+
+  .tut-lead {
+    font-size: 12.5px;
+  }
+
+  .tut-controls-grid {
+    gap: 10px;
+  }
+
+  .tut-col {
+    gap: 6px;
+    padding: 2px;
+  }
+
+  .tut-col-pc {
+    padding-right: 10px;
+  }
+
+  .tut-col-label {
+    font-size: 12.5px;
+  }
+
+  .tut-pc-row {
+    padding: 6px 8px;
+    gap: 8px;
+  }
+
+  .tut-pc-copy,
+  .tut-sub-copy {
+    font-size: 11.5px;
+  }
+
+  .tut-icon-box {
+    width: 58px;
+    height: 46px;
+  }
+
+  .tut-icon-sm {
+    width: 44px;
+    height: 40px;
+  }
+
+  .tut-mobile-compare {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .tut-mobile-box {
+    max-width: 84px;
+    height: 58px;
+  }
+
+  .tut-mobile-tag {
+    font-size: 10.5px;
+  }
+
+  .tut-tip-bar {
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .tut-tip-bar img {
+    width: 18px;
+    height: 18px;
+  }
+
+  .tut-obj-grid {
+    gap: 10px;
+  }
+
+  .tut-obj-card {
+    padding: 6px;
+    gap: 5px;
+  }
+
+  .tut-shot-frame {
+    aspect-ratio: 16 / 9;
+    max-height: 148px;
+  }
+
+  .tut-obj-cap strong {
+    font-size: 12.5px;
+  }
+
+  .tut-obj-cap span {
+    font-size: 10.5px;
+  }
+
+  .tut-abilities-grid {
+    gap: 10px;
+  }
+
+  .tut-ability-col {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .tut-kind-pill {
+    font-size: 11.5px;
+    padding: 2px 9px;
+  }
+
+  .tut-ability-copy {
+    font-size: 11px;
+    min-height: 28px;
+  }
+
+  .tut-icon-showcase {
+    padding: 6px 5px;
+    gap: 5px;
+  }
+
+  .tut-skill-chip img {
+    width: 34px;
+    height: 34px;
+  }
+
+  .tut-skill-chip span {
+    font-size: 9.5px;
+  }
+
+  .tut-map-rows {
+    gap: 6px;
+  }
+
+  .tut-map-row {
+    padding: 6px 8px;
+    gap: 10px;
+  }
+
+  .tut-map-tag {
+    font-size: 12px;
+  }
+
+  .tut-map-copy p {
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+
+  .tut-shot-strip {
+    height: 54px;
+  }
+
+  .tut-items-showcase {
+    padding: 4px;
+    gap: 4px;
+  }
+
+  .tut-item-chip img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .tut-item-chip span {
+    font-size: 9px;
+  }
+
+  .tut-tea-badge {
+    width: 46px;
+    height: 54px;
+    padding: 4px;
+  }
+
+  .tut-sp-grid {
+    gap: 10px;
+  }
+
+  .tut-sp-modes {
+    padding: 8px 10px;
+    gap: 7px;
+  }
+
+  .tut-sp-icon {
+    width: 40px;
+    height: 40px;
+    padding: 4px;
+  }
+
+  .tut-sp-copy strong {
+    font-size: 13px;
+  }
+
+  .tut-sp-copy p {
+    font-size: 11px;
+    line-height: 1.28;
+  }
+
+  .tut-sp-portal {
+    padding: 6px;
+    gap: 4px;
+  }
+
+  .tut-portal-frame {
+    aspect-ratio: 4 / 3;
+    max-height: 155px;
+  }
+
+  .tut-portal-cap {
+    font-size: 11px;
+  }
+
+  .tut-mp-tagline {
+    font-size: 14px;
+  }
+
+  .tut-mp-sub {
+    font-size: 11.5px;
+  }
+
+  .tut-mp-grid {
+    gap: 10px;
+  }
+
+  .tut-mp-card {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .tut-mp-mock {
+    padding: 7px 6px;
+    gap: 5px;
+  }
+
+  .tut-mock-code {
+    font-size: 20px;
+    letter-spacing: 4px;
+  }
+
+  .tut-mock-slots span {
+    width: 26px;
+    height: 28px;
+    font-size: 15px;
+  }
+
+  .tut-mock-pill {
+    font-size: 9.5px;
+    padding: 3px 9px;
+  }
+
+  .tut-mp-copy {
+    font-size: 11px;
+  }
+
+  .tut-footer {
+    padding-top: 7px;
+    grid-template-columns: 78px 1fr 88px;
+  }
+
+  .tut-back-btn,
+  .tut-next-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+    min-width: 72px;
+  }
+
+  .tut-dots {
+    gap: 2px;
+  }
+
+  .tut-dot {
+    width: 28px;
+    height: 28px;
+  }
+
+  .tut-dot::after {
+    width: 8px;
+    height: 8px;
+  }
+
+  .tut-dot.active::after {
+    width: 20px;
+  }
+}
