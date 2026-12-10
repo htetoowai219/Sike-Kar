@@ -359,6 +359,7 @@ export type ClientMessage =
       y: number;
       z: number;
       yaw: number;
+      durationMs?: number;
     }
   | {
       type: 'pvp_ram';
@@ -442,6 +443,7 @@ export type ServerMessage =
       y: number;
       z: number;
       yaw: number;
+      durationMs?: number;
     }
   | {
       type: 'tar_spawned';

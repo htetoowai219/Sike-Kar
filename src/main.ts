@@ -14,9 +14,11 @@ import {
   SKILLS_CATALOG,
   SessionMode,
   SkillId,
+  SoloDifficulty,
   SurvivalDurationSec,
   WORLD_HALF_SIZE,
   isMpOnlySkill,
+  livesForSoloDifficulty,
   requiredFaresForDuration,
 } from './types';
 import { SoundEngine } from './audio/SoundEngine';
@@ -35,9 +37,11 @@ import { PingMonitor } from './net/PingMonitor';
 import {
   MP_DRIFT_SCORE_REPORT_MAX,
   MP_RESPAWN_COOLDOWN_MS,
+  MP_RESPAWN_POINTS,
   POSE_BROADCAST_INTERVAL_MS,
   PoliceUnitSnapshot,
   RaceStateSnapshot,
+  RespawnPoint,
   RoomSnapshot,
   SIKE_KAR_COLORS,
   SpawnPoint,
@@ -87,6 +91,7 @@ function loadSavedSettings(): GameSettings {
     mobileControlScheme: 'joystick',
     selectedMode: 'survival',
     survivalDuration: 60,
+    soloDifficulty: 'normal',
     selectedSkill: 'boom',
   };
   try {
@@ -121,6 +126,12 @@ function loadSavedSettings(): GameSettings {
           ? parsed.selectedMode
           : defaults.selectedMode,
       survivalDuration: validDur ? parsed.survivalDuration! : defaults.survivalDuration,
+      soloDifficulty:
+        parsed.soloDifficulty === 'easy' ||
+        parsed.soloDifficulty === 'normal' ||
+        parsed.soloDifficulty === 'hard'
+          ? parsed.soloDifficulty
+          : defaults.soloDifficulty,
       selectedSkill: validSkill ? parsed.selectedSkill! : defaults.selectedSkill,
     };
   } catch {
@@ -183,6 +194,10 @@ class SikeKarGame {
   private graceTimer = 10;
   private dispatchAnnounced = false;
   private extractionAnnounced = false;
+  private soloLivesLeft = 2;
+  private soloRespawning = false;
+  private soloRespawnSecLeft = 0;
+  private soloRespawnReasonLabel = 'WRECKED';
 
   private latestItemHud: ItemHudState = { itemId: null, icon: '', name: 'Empty', ammo: 0, maxAmmo: 0 };
   private latestFareHud: FareHudState = {
@@ -196,6 +211,7 @@ class SikeKarGame {
   };
 
   private readonly keys = new Set<string>();
+  private rightMouseDrift = false;
   private bellQueued = false;
   private skillQueued = false;
   private itemQueued = false;
@@ -301,6 +317,7 @@ class SikeKarGame {
       onSetMobileControlScheme: (scheme) => this.setMobileControlScheme(scheme),
       onSetGameMode: (mode) => this.setGameMode(mode),
       onSetSurvivalDuration: (sec) => this.setSurvivalDuration(sec),
+      onSetSoloDifficulty: (diff) => this.setSoloDifficulty(diff),
       onSetSkill: (skill) => this.setSkill(skill),
       onActivateSkill: () => {
         if (this.state === 'playing') this.skillQueued = true;
@@ -412,6 +429,9 @@ class SikeKarGame {
       fps: Math.round(this.fps),
       mode: this.settings.selectedMode,
       survivalDuration: this.settings.survivalDuration,
+      soloDifficulty: this.settings.soloDifficulty,
+      soloLivesLeft: this.soloLivesLeft,
+      soloRespawning: this.soloRespawning,
       survivalTime: Number(this.survivalTime.toFixed(2)),
       waitingForInput: this.waitingForInput,
       graceTimer: Number(this.graceTimer.toFixed(2)),
@@ -524,6 +544,13 @@ class SikeKarGame {
       if (e.repeat) return;
 
       const code = e.code;
+
+      if (code === 'Space' && this.state === 'playing' && this.ui.isRoadBlockerTargetMode()) {
+        e.preventDefault();
+        this.ui.confirmPendingRoadBlocker();
+        return;
+      }
+
       this.keys.add(code);
 
       if (code === 'Escape') {
@@ -539,12 +566,6 @@ class SikeKarGame {
           this.pauseGame();
         } else if (this.state === 'paused' && !this.ui.isMobileGateOpen()) {
           this.resumeGame();
-        }
-      } else if (code === 'Enter') {
-        if (this.state === 'playing' && this.ui.isRoadBlockerTargetMode()) {
-          e.preventDefault();
-          this.ui.confirmPendingRoadBlocker();
-          return;
         }
       } else if (code === 'KeyP') {
         if (this.state === 'playing') {
@@ -573,13 +594,46 @@ class SikeKarGame {
       this.keys.delete(e.code);
     });
 
+    window.addEventListener('mousedown', (e) => {
+      if (
+        e.button === 2 &&
+        this.state === 'playing' &&
+        this.settings.platformMode === 'pc' &&
+        !this.ui.isFullMapOpen() &&
+        !this.ui.isMobileGateOpen()
+      ) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, input, textarea, .radar-frame, .full-map-overlay')) {
+          return;
+        }
+        this.sound.unlock();
+        this.rightMouseDrift = true;
+      }
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) {
+        this.rightMouseDrift = false;
+      }
+    });
+    window.addEventListener('contextmenu', (e) => {
+      if (
+        this.state === 'playing' &&
+        this.settings.platformMode === 'pc' &&
+        !this.ui.isFullMapOpen()
+      ) {
+        e.preventDefault();
+      }
+    });
+
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.rightMouseDrift = false;
       this.ui.clearTransientHolds();
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.keys.clear();
+        this.rightMouseDrift = false;
         this.ui.clearTransientHolds();
       }
     });
@@ -1115,6 +1169,9 @@ class SikeKarGame {
     this.lastPoseSentMs = 0;
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.rightMouseDrift = false;
     this.mpSpawnProtectUntilMs = 0;
     this.mpCopsSnapshot = [];
     this.mpHeatLevel = raceState.heatLevel ?? 1;
@@ -1140,8 +1197,8 @@ class SikeKarGame {
     this.saveAndEmitSettings();
     this.player.configurePassive(skillId);
     this.skills.reset(skillId);
-    this.skills.setMultiplayerHook((action, x, y, z, yaw) => {
-      this.mp.sendSkillAction(action, x, y, z, yaw);
+    this.skills.setMultiplayerHook((action, x, y, z, yaw, durationMs) => {
+      this.mp.sendSkillAction(action, x, y, z, yaw, durationMs);
     });
 
     const color = getColorOption(localPlayer?.colorId ?? this.mpColorId);
@@ -1187,6 +1244,9 @@ class SikeKarGame {
 
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.rightMouseDrift = false;
     this.mpSpawnProtectUntilMs = 0;
     this.mpCopsSnapshot = [];
     this.mpBustedProgress = 0;
@@ -1201,6 +1261,10 @@ class SikeKarGame {
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
+    const maxLives = livesForSoloDifficulty(this.settings.soloDifficulty);
+    this.soloLivesLeft = maxLives;
+    this.ui.setMpRespawnBanner(false);
+    this.ui.updateSoloLives(this.soloLivesLeft, maxLives);
     this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.fx.reset();
     this.world.resetDynamicState();
@@ -1226,6 +1290,9 @@ class SikeKarGame {
   private exitMultiplayerToEntry(reason: string): void {
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.rightMouseDrift = false;
     this.mpSpawnProtectUntilMs = 0;
     this.mpCopsSnapshot = [];
     this.mpBustedProgress = 0;
@@ -1241,6 +1308,10 @@ class SikeKarGame {
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
+    const maxLives = livesForSoloDifficulty(this.settings.soloDifficulty);
+    this.soloLivesLeft = maxLives;
+    this.ui.setMpRespawnBanner(false);
+    this.ui.updateSoloLives(this.soloLivesLeft, maxLives);
     this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.fx.reset();
     this.world.resetDynamicState();
@@ -1262,12 +1333,19 @@ class SikeKarGame {
   private goToLanding(): void {
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.rightMouseDrift = false;
     this.mpSpawnProtectUntilMs = 0;
     this.mp.disconnect();
     this.prevRoleModelWanted.clear();
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
+    const maxLives = livesForSoloDifficulty(this.settings.soloDifficulty);
+    this.soloLivesLeft = maxLives;
+    this.ui.setMpRespawnBanner(false);
+    this.ui.updateSoloLives(this.soloLivesLeft, maxLives);
     this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
     this.ui.closeFullMap();
@@ -1297,12 +1375,19 @@ class SikeKarGame {
   private startGame(): void {
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.rightMouseDrift = false;
     this.mpSpawnProtectUntilMs = 0;
     this.mp.disconnect();
     this.prevRoleModelWanted.clear();
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
+    const maxLives = livesForSoloDifficulty(this.settings.soloDifficulty);
+    this.soloLivesLeft = maxLives;
+    this.ui.setMpRespawnBanner(false);
+    this.ui.updateSoloLives(this.soloLivesLeft, maxLives);
     this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.sound.unlock();
     this.score = 0;
@@ -1359,6 +1444,7 @@ class SikeKarGame {
 
   private pauseGame(): void {
     if (this.state !== 'playing') return;
+    this.rightMouseDrift = false;
     this.skills.cancelRoadBlockerTargeting();
     this.ui.closeFullMap();
     this.state = 'paused';
@@ -1374,6 +1460,10 @@ class SikeKarGame {
   }
 
   private triggerGameOver(reason: GameOverReason): void {
+    this.rightMouseDrift = false;
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.ui.setMpRespawnBanner(false);
     this.skills.cancelRoadBlockerTargeting();
     this.ui.closeFullMap();
     this.state = 'gameover';
@@ -1447,6 +1537,66 @@ class SikeKarGame {
     this.saveAndEmitSettings();
   }
 
+  private setSoloDifficulty(diff: SoloDifficulty): void {
+    this.settings.soloDifficulty = diff;
+    this.saveAndEmitSettings();
+  }
+
+  private pickSafestSoloRespawnPoint(): RespawnPoint {
+    let bestSpot = MP_RESPAWN_POINTS[0];
+    let bestMinDist = -1;
+    for (const pt of MP_RESPAWN_POINTS) {
+      let minDist = Infinity;
+      for (const cop of this.police.units) {
+        if (cop.destroyed) continue;
+        const d = Math.hypot(cop.pos.x - pt.x, cop.pos.z - pt.z);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestSpot = pt;
+      }
+    }
+    return bestSpot;
+  }
+
+  private beginSoloRespawn(reasonLabel: string): void {
+    const maxLives = livesForSoloDifficulty(this.settings.soloDifficulty);
+    this.soloLivesLeft = Math.max(0, this.soloLivesLeft - 1);
+    this.soloRespawning = true;
+    this.soloRespawnSecLeft = MP_RESPAWN_COOLDOWN_MS / 1000;
+    this.soloRespawnReasonLabel = reasonLabel;
+    this.rightMouseDrift = false;
+    this.player.setWreckedLocked(true);
+    this.skills.cancelActiveOnWreck(this.player);
+    this.ui.closeFullMap();
+    this.objectives.dropSoloPassengerOnWreck(this.player);
+    this.police.onPlayerRespawn();
+    this.ui.updateSoloLives(this.soloLivesLeft, maxLives);
+    this.ui.setMpRespawnBanner(true, this.soloRespawnReasonLabel, this.soloRespawnSecLeft);
+    this.fx.spawnImpactBurst(this.player.position, 18);
+    this.chaseCam.addTrauma(0.55);
+    this.bus.emit('popup', {
+      text: `${reasonLabel}! ${this.soloLivesLeft} ${this.soloLivesLeft === 1 ? 'LIFE' : 'LIVES'} LEFT`,
+      tone: 'danger',
+    });
+  }
+
+  private finishSoloRespawn(): void {
+    const spot = this.pickSafestSoloRespawnPoint();
+    this.soloRespawning = false;
+    this.soloRespawnSecLeft = 0;
+    this.ui.setMpRespawnBanner(false);
+    this.player.respawnAt(spot.x, spot.z, spot.yaw);
+    this.player.clearSabotageEffects();
+    this.skills.onRespawn(this.player);
+    this.player.grantSpawnProtection(3.0);
+    this.police.onPlayerRespawn();
+    this.chaseCam.reset(this.player.position, this.player.yaw);
+    this.sound.playPickup();
+    this.bus.emit('popup', { text: 'RESPAWNED · 3s SPAWN SHIELD', tone: 'heal' });
+  }
+
   private setSkill(skill: SkillId): void {
     this.settings.selectedSkill = skill;
     this.saveAndEmitSettings();
@@ -1470,11 +1620,19 @@ class SikeKarGame {
       steer = touch.steer;
     }
 
+    if (this.ui.isFullMapOpen()) {
+      this.rightMouseDrift = false;
+    }
+
     let drift =
       this.keys.has('Space') ||
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
+      this.rightMouseDrift ||
       touch.drift;
+    if (this.ui.isRoadBlockerTargetMode()) {
+      drift = false;
+    }
     const lookBack = this.keys.has('KeyC') || touch.lookBack;
     let bellPressed = this.bellQueued;
     this.bellQueued = false;
@@ -1596,6 +1754,13 @@ class SikeKarGame {
 
     if (isMp) {
       this.survivalTime += rawDt;
+    } else if (this.soloRespawning) {
+      this.soloRespawnSecLeft = Math.max(0, this.soloRespawnSecLeft - rawDt);
+      if (this.soloRespawnSecLeft <= 0) {
+        this.finishSoloRespawn();
+      } else {
+        this.ui.setMpRespawnBanner(true, this.soloRespawnReasonLabel, this.soloRespawnSecLeft);
+      }
     } else {
       if (
         this.waitingForInput &&
@@ -1636,12 +1801,13 @@ class SikeKarGame {
       });
     }
 
+    const isRespawning = this.mpRespawning || this.soloRespawning;
     if (input.bellPressed) {
       this.bellSeq += 1;
       this.sound.playBell();
       this.sikeKarMesh.triggerBellAnimation();
     }
-    if (input.skillPressed && !this.mpRespawning) {
+    if (input.skillPressed && !isRespawning) {
       this.skills.tryActivate(
         this.player,
         this.police,
@@ -1651,18 +1817,18 @@ class SikeKarGame {
       );
     }
     if (input.itemPressed) {
-      if (!isMp) {
+      if (!isMp && !this.soloRespawning) {
         this.items.tryUseEquippedItem(this.player, this.police, this.world, (trauma) =>
           this.chaseCam.addTrauma(trauma),
         );
-      } else if (!this.mpRespawning) {
+      } else if (isMp && !this.mpRespawning) {
         this.items.tryUseEquippedItemMp(this.player, this.world, (x, y, z, yaw) => {
           this.mp.useItem(x, y, z, yaw);
         });
       }
     }
 
-    const canUseControls = !this.mpRespawning && !this.ui.isRoadBlockerTargetMode();
+    const canUseControls = !isRespawning && !this.ui.isRoadBlockerTargetMode();
     this.skills.updateAccelerate(
       dt,
       canUseControls && input.drift,
@@ -1701,8 +1867,8 @@ class SikeKarGame {
         if (!isMp) this.fx.triggerHitStop(tier >= 4 ? 42 : 28, 0.14);
         this.chaseCam.addTrauma(tier >= 4 ? 0.28 : 0.18);
       },
-      onGodlikeDriftExit: () => {
-        this.skills.onGodlikeDriftExit(this.player, (trauma) => this.chaseCam.addTrauma(trauma));
+      onApexDriftExit: (tier) => {
+        this.skills.onApexDriftExit(tier, this.player, (trauma) => this.chaseCam.addTrauma(trauma));
       },
       onLaphetYayCollected: () => {
         this.skills.reduceCooldownByFraction(0.4);
@@ -1737,7 +1903,7 @@ class SikeKarGame {
         this.player,
         heatIntervalSec,
         pursuitActive,
-        this.skills.isInvisible(),
+        this.skills.isInvisible() || this.soloRespawning,
         (trauma) => this.chaseCam.addTrauma(trauma),
       );
       this.nearestActiveCopDist = policeResult.nearestActiveDist;
@@ -1772,9 +1938,16 @@ class SikeKarGame {
     );
 
     if (!isMp) {
-      this.objectives.update(dt, this.player, this.world, input.interactPressed, () => {
-        this.skills.reduceCooldownByFraction(0.25);
-      });
+      this.objectives.update(
+        dt,
+        this.player,
+        this.world,
+        !this.soloRespawning && input.interactPressed,
+        () => {
+          this.skills.reduceCooldownByFraction(0.25);
+        },
+        this.soloRespawning,
+      );
       this.items.update(dt, this.player, this.police, this.world, (trauma) =>
         this.chaseCam.addTrauma(trauma),
       );
@@ -1982,19 +2155,28 @@ class SikeKarGame {
     this.renderer.render(this.scene, this.chaseCam.camera);
 
     if (!isMp) {
-      if (outOfBounds) {
-        this.triggerGameOver('out_of_bounds');
-      } else if (quotaMissed) {
+      if (quotaMissed) {
         this.triggerGameOver('quota_missed');
       } else if (
         this.settings.selectedMode === 'survival' &&
+        !this.soloRespawning &&
         this.world.isInsideExtractionZone(this.player.position)
       ) {
         this.triggerGameOver('survived');
-      } else if (policeBusted) {
-        this.triggerGameOver('busted');
-      } else if (this.player.health <= 0) {
-        this.triggerGameOver('wrecked');
+      } else if (!this.soloRespawning && (outOfBounds || policeBusted || this.player.health <= 0)) {
+        const lostOvertimePassenger =
+          this.settings.selectedMode === 'survival' &&
+          this.survivalTime >= this.settings.survivalDuration &&
+          !this.objectives.isQuotaMet();
+        if (lostOvertimePassenger) {
+          this.triggerGameOver('quota_missed');
+        } else if (this.soloLivesLeft > 1) {
+          const label = outOfBounds ? 'CURFEW BREACH' : policeBusted ? 'BUSTED' : 'WRECKED';
+          this.beginSoloRespawn(label);
+        } else {
+          const reason: GameOverReason = outOfBounds ? 'out_of_bounds' : policeBusted ? 'busted' : 'wrecked';
+          this.triggerGameOver(reason);
+        }
       }
     } else if (!this.mpRespawning && (outOfBounds || this.player.health <= 0)) {
       const reason: WreckReason = outOfBounds ? 'out_of_bounds' : 'wrecked';

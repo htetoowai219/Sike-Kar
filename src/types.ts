@@ -46,6 +46,19 @@ export type GameOverReason =
 
 export type GameMode = 'infinite' | 'survival';
 export type SurvivalDurationSec = 60 | 180 | 300; // 1m (default), 3m, 5m
+export type SoloDifficulty = 'easy' | 'normal' | 'hard';
+export type ApexDriftTier = 2 | 3 | 4;
+
+export function livesForSoloDifficulty(diff: SoloDifficulty): number {
+  switch (diff) {
+    case 'easy':
+      return 3;
+    case 'normal':
+      return 2;
+    case 'hard':
+      return 1;
+  }
+}
 export type SkillId =
   | 'boom'
   | 'jump'
@@ -162,9 +175,9 @@ export const SKILLS_CATALOG: Record<SkillId, SkillMeta> = {
     passiveSubtitle: 'Nitro Pedal',
     icon: '/assets/skills/accelerate.webp',
     cooldownLabel: 'Passive · Drift Hold',
-    shortDesc: 'Hold Drift straight for 1.5× speed; steer + Drift drifts without using gas.',
+    shortDesc: 'Hold Drift (or Accel) for 1.5× speed — works straight AND while drifting.',
     detailDesc:
-      'Turns Drift into "Accelerate or Drift": holding Drift while driving straight boosts top speed 1.5× (stacks with Rocket up to 2.25×) and drains gas (10s drain, 5s idle, 20s recharge). Steering while holding Drift drifts normally with zero gas drain. Tea & Fares refill gas; EMP suppresses for 3s.',
+      'Turns Drift into "Accelerate and Drift": holding Drift (or the mobile Accel pad) boosts top speed 1.5× (stacks with Rocket up to 2.25×) both straight ahead AND while drifting (10s drain, 5s idle, 20s recharge). Tea & Fares refill gas; EMP suppresses for 3s.',
   },
   guardian: {
     id: 'guardian',
@@ -181,12 +194,14 @@ export const SKILLS_CATALOG: Record<SkillId, SkillMeta> = {
     id: 'godlike_drifter',
     name: 'God-Like Drifter',
     kind: 'passive',
+    maxCharges: 2,
     passiveSubtitle: 'Apex Drifter',
     icon: '/assets/skills/godlike-drifter.webp',
-    cooldownLabel: 'Passive · Apex Drifter',
-    shortDesc: 'Exit GODLIKE drift for 3s 1.35× speed, immunity & 1.5× ram.',
+    cooldownLabel: 'Passive · ×2 · 5/10/15s CD',
+    shortDesc:
+      '2 charges — Super Slide (3s), Monster (5s), or God-Like (8s) drift grants speed, immunity & 1.5× ram.',
     detailDesc:
-      'Exiting a GODLIKE SIKE-KAR!! (520+ pts) drift triggers a 3.0s Apex state: 1.35× speed burst, full damage immunity, and 1.5× PvP ram damage. Stripped and blocked for 3s by EMP.',
+      'Holds 2 charges (recharges sequentially). Exiting a Super Slide (3s boost / 5s CD), Monster Drift (5s / 10s CD), or God-Like Sike-Kar (8s / 15s CD) grants 1.35× speed, full damage immunity, and 1.5× PvP ram damage. Suppressed for 3s by EMP.',
   },
   role_model: {
     id: 'role_model',
@@ -328,6 +343,7 @@ export interface GameSettings {
   mobileControlScheme: MobileControlScheme;
   selectedMode: GameMode;
   survivalDuration: SurvivalDurationSec;
+  soloDifficulty: SoloDifficulty;
   selectedSkill: SkillId;
 }
 

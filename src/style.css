@@ -830,6 +830,65 @@ body.platform-mobile .mobile-only-inline {
   pointer-events: auto;
 }
 
+.hud-drive-utils {
+  display: contents;
+}
+
+/* Prevent browser long-press image menus & drag ghosts on holdable game buttons */
+.hud button,
+.touch-layer,
+.t-pad,
+.util-btn,
+.ability-slot,
+.hud-interact-btn {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.hud button img,
+.touch-layer img,
+.util-btn img,
+.t-pad img,
+.ability-slot img {
+  pointer-events: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.solo-lives-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 2px 8px;
+  background-color: rgba(9, 7, 6, 0.88);
+  border: 1px solid var(--ochre);
+  box-shadow: 2px 2px 0 var(--ink);
+  font-family: var(--font-display);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.solo-lives-pill .lives-lbl {
+  color: var(--ash);
+  font-size: 10px;
+}
+
+.solo-lives-pill .life-heart {
+  color: var(--vermilion);
+  font-size: 14px;
+  line-height: 1;
+  text-shadow: 1px 1px 0 var(--ink);
+}
+
+.solo-lives-pill .life-heart.is-lost {
+  color: rgba(243, 233, 210, 0.22);
+}
+
 .util-btn {
   width: 36px;
   height: 36px;
@@ -1131,6 +1190,16 @@ body.platform-mobile .hud-interact-btn.can-interact {
   border-color: var(--jade);
 }
 
+.skill-slot[data-kind='active'] {
+  border-color: rgba(229, 169, 59, 0.85);
+}
+
+.ability-slot.is-passive,
+.skill-slot[data-kind='passive'] {
+  cursor: default;
+  border-color: rgba(56, 189, 248, 0.85);
+}
+
 .ability-slot.on-cooldown {
   border-color: var(--border);
 }
@@ -1154,16 +1223,11 @@ body.platform-mobile .hud-interact-btn.can-interact {
   cursor: not-allowed;
 }
 
-.ability-slot.is-passive {
-  cursor: default;
-  border-color: var(--cyan);
-}
-
 .ability-slot.is-passive .slot-key {
   display: none;
 }
 
-.ability-slot.is-passive:not(.is-jammed) .slot-cd-fill {
+.ability-slot.is-passive:not(.is-jammed):not(.on-cooldown) .slot-cd-fill {
   display: none;
 }
 
@@ -1179,34 +1243,12 @@ body.platform-mobile .hud-interact-btn.can-interact {
   border-color: var(--cyan);
 }
 
-.ability-slot.is-recharging {
+.ability-slot.is-recharging[data-kind='active'] {
   border-color: var(--ochre);
 }
 
-.skill-kind-badge {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  z-index: 4;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-ui);
-  font-size: 9px;
-  font-weight: 900;
-  line-height: 1;
-  background-color: var(--ochre);
-  color: var(--ink);
-  border: 1px solid var(--ink);
-  pointer-events: none;
-}
-
-.skill-kind-badge[data-kind='passive'] {
-  background-color: var(--cyan);
-  color: var(--ink);
+.ability-slot.is-recharging[data-kind='passive'] {
+  border-color: var(--cyan);
 }
 
 .skill-charge-chip {
@@ -1679,12 +1721,17 @@ body.platform-mobile .hud-interact-btn.can-interact {
   border-color: var(--ochre);
 }
 
-.t-skill-btn.is-passive:not(.is-jammed) .t-skill-cd {
+.t-skill-btn.is-passive:not(.is-jammed):not(.on-cooldown) .t-skill-cd {
   display: none;
 }
 
-.t-skill-btn.is-passive {
-  border-color: var(--cyan);
+.t-skill-btn[data-kind='active'] {
+  border-color: rgba(229, 169, 59, 0.85);
+}
+
+.t-skill-btn.is-passive,
+.t-skill-btn[data-kind='passive'] {
+  border-color: rgba(56, 189, 248, 0.85);
 }
 
 .t-skill-btn.is-passive.is-active {
@@ -2140,6 +2187,14 @@ body.platform-mobile .hud-interact-btn.can-interact {
   cursor: pointer;
 }
 
+.skill-pick-btn[data-kind='active'] {
+  border-color: rgba(229, 169, 59, 0.45);
+}
+
+.skill-pick-btn[data-kind='passive'] {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
 .skill-pick-btn.active {
   background-color: var(--panel);
   border-color: var(--ochre);
@@ -2153,12 +2208,24 @@ body.platform-mobile .hud-interact-btn.can-interact {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--border);
+  border: 2px solid rgba(229, 169, 59, 0.65);
   clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
 }
 
-.skill-pick-btn.active .medallion-frame {
+.medallion-frame[data-kind='passive'] {
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+.skill-pick-btn.active .medallion-frame[data-kind='active'] {
   border-color: var(--ochre);
+}
+
+.skill-pick-btn.active .medallion-frame[data-kind='passive'] {
+  border-color: var(--cyan);
+}
+
+.setup-hero-medallion[data-kind='passive'] {
+  border-color: var(--cyan);
 }
 
 .skill-pick-img {
@@ -2322,6 +2389,14 @@ body.platform-mobile .hud-interact-btn.can-interact {
   clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
 }
 
+.guide-thumb-wrap[data-kind='active'] {
+  border-color: rgba(229, 169, 59, 0.8);
+}
+
+.guide-thumb-wrap[data-kind='passive'] {
+  border-color: rgba(56, 189, 248, 0.8);
+}
+
 .guide-thumb-wrap .guide-thumb {
   width: 95%;
   height: 95%;
@@ -2465,6 +2540,33 @@ body.platform-mobile .hud-interact-btn.can-interact {
 /* ============================================================
    RESPONSIVE: PORTRAIT PHONE (390x844) & LANDSCAPE (844x390)
    ============================================================ */
+body.platform-mobile {
+  --touch-left-w: 156px;
+}
+
+body.platform-mobile.mobile-scheme-buttons {
+  --touch-left-w: 96px;
+}
+
+body.platform-mobile .hud-drive-utils {
+  position: fixed;
+  left: calc(var(--touch-edge-x, max(24px, calc(env(safe-area-inset-left) + 14px))) + var(--touch-left-w, 156px) + 10px);
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 10px));
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  z-index: 16;
+  pointer-events: auto;
+}
+
+body.platform-mobile .hud-drive-utils .util-btn {
+  width: 44px;
+  height: 44px;
+  padding: 7px;
+  border-color: var(--ochre);
+}
+
 @media (max-width: 560px) {
   .hud-top-left {
     top: max(8px, env(safe-area-inset-top));
@@ -2569,6 +2671,22 @@ body.platform-mobile .hud-interact-btn.can-interact {
     --touch-edge-r: max(20px, calc(env(safe-area-inset-right) + 12px));
     --touch-edge-b: max(20px, calc(env(safe-area-inset-bottom) + 12px));
     --touch-cluster-h: 132px;
+    --touch-left-w: 132px;
+  }
+
+  body.platform-mobile.mobile-scheme-buttons {
+    --touch-left-w: 72px;
+  }
+
+  body.platform-mobile .hud-drive-utils {
+    bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
+    gap: 6px;
+  }
+
+  body.platform-mobile .hud-drive-utils .util-btn {
+    width: 38px;
+    height: 38px;
+    padding: 5px;
   }
 
   body.platform-mobile.has-accel-pad {
@@ -2704,6 +2822,22 @@ body.platform-mobile .hud-interact-btn.can-interact {
     --touch-edge-r: max(22px, calc(env(safe-area-inset-right) + 14px));
     --touch-edge-b: max(20px, calc(env(safe-area-inset-bottom) + 10px));
     --touch-cluster-h: 122px;
+    --touch-left-w: 124px;
+  }
+
+  body.platform-mobile.mobile-scheme-buttons {
+    --touch-left-w: 84px;
+  }
+
+  body.platform-mobile .hud-drive-utils {
+    bottom: max(12px, calc(env(safe-area-inset-bottom) + 6px));
+    gap: 6px;
+  }
+
+  body.platform-mobile .hud-drive-utils .util-btn {
+    width: 38px;
+    height: 38px;
+    padding: 5px;
   }
 
   body.platform-mobile.has-accel-pad {
@@ -2763,7 +2897,7 @@ body.platform-mobile .hud-interact-btn.can-interact {
   }
 
   .popup-stack {
-    top: 100px;
+    top: 122px;
     left: 10px;
     max-width: 220px;
   }
@@ -2844,11 +2978,40 @@ body.platform-mobile .hud-interact-btn.can-interact {
 @media (max-height: 500px) and (max-width: 780px) {
   .hud-bottom-center .hp-track,
   .hud-bottom-center .gas-track {
-    width: 82px;
+    width: 74px;
   }
 
   .t-steer-pad {
     width: 50px;
+  }
+
+  body.platform-mobile .hud-drive-utils {
+    left: calc(var(--touch-edge-x) + var(--touch-left-w) + 6px);
+    gap: 4px;
+  }
+
+  body.platform-mobile .hud-drive-utils .util-btn {
+    width: 32px;
+    height: 32px;
+    padding: 5px;
+  }
+}
+
+@media (min-height: 501px) and (max-width: 780px) {
+  body.platform-mobile .hud-drive-utils {
+    left: calc(var(--touch-edge-x, max(24px, calc(env(safe-area-inset-left) + 14px))) + var(--touch-left-w, 156px) + 6px);
+    gap: 5px;
+  }
+
+  body.platform-mobile .hud-drive-utils .util-btn {
+    width: 36px;
+    height: 36px;
+    padding: 6px;
+  }
+
+  .hud-bottom-center .hp-track,
+  .hud-bottom-center .gas-track {
+    width: 96px;
   }
 }
 
@@ -3206,8 +3369,22 @@ body.platform-mobile .hud-interact-btn.can-interact {
   object-fit: contain;
 }
 
-.mp-skill-pill.active {
+.mp-skill-pill[data-kind='active'] {
+  border-color: rgba(229, 169, 59, 0.55);
+}
+
+.mp-skill-pill[data-kind='passive'] {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.mp-skill-pill.active[data-kind='active'] {
   border-color: var(--ochre);
+  background-color: var(--panel);
+  color: var(--parchment);
+}
+
+.mp-skill-pill.active[data-kind='passive'] {
+  border-color: var(--cyan);
   background-color: var(--panel);
   color: var(--parchment);
 }
@@ -3548,6 +3725,7 @@ body.mp-session .popup-stack {
   max-width: min(94vw, 560px);
   max-height: 92vh;
   overflow-y: auto;
+  cursor: default;
   clip-path: polygon(0 10px, 10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px));
 }
 
@@ -3566,12 +3744,45 @@ body.mp-session .popup-stack {
   color: var(--ash);
 }
 
+.full-map-close-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--teak);
+  border: 2px solid var(--border);
+  box-shadow: 2px 2px 0 var(--ink);
+  color: var(--parchment);
+  font-family: var(--font-display);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.full-map-close-btn:hover {
+  border-color: var(--ochre);
+  background-color: var(--panel);
+}
+
+.full-map-close-btn:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
 #full-map-canvas {
   display: block;
   width: min(76vh, 84vw, 520px);
   height: min(76vh, 84vw, 520px);
   border: 2px solid var(--border);
   background-color: #14110f;
+  touch-action: none;
+  cursor: grab;
+}
+
+#full-map-canvas.is-dragging {
+  cursor: grabbing;
 }
 
 .full-map-legend {
@@ -3634,6 +3845,10 @@ body.mp-session .popup-stack {
 
 .full-map-overlay.is-target-mode #full-map-canvas {
   cursor: crosshair;
+}
+
+.full-map-overlay.is-target-mode #full-map-canvas.is-dragging {
+  cursor: grabbing;
 }
 
 .full-map-warn {

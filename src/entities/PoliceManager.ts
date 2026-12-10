@@ -171,6 +171,20 @@ export class PoliceManager {
     this.bus.emit('bustedChanged', { progress: 0 });
   }
 
+  onPlayerRespawn(): void {
+    this.bustedProgress = 0;
+    this.bus.emit('bustedChanged', { progress: 0 });
+    const claimed = this.getClaimedPatrolIds();
+    for (const u of this.units) {
+      if (u.destroyed) continue;
+      u.isChasing = false;
+      u.alertTimer = 0;
+      const goal = this.pickWholeMapPatrolNode(u.pos, claimed);
+      u.patrolGoalNodeId = goal;
+      claimed.add(goal);
+    }
+  }
+
   syncMultiplayerState(
     dt: number,
     snapshots: PoliceUnitSnapshot[],

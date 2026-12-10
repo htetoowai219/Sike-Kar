@@ -606,6 +606,7 @@ export class PoliceRoomSim {
     players: readonly SimPlayerInput[],
     now: number,
     cb: PoliceSimCallbacks,
+    durationMs?: number,
   ): boolean {
     const actor = players.find((p) => p.id === playerId);
     if (!actor) return false;
@@ -637,7 +638,7 @@ export class PoliceRoomSim {
               : action === 'boom'
                 ? 1600
                 : action === 'apex_drifter'
-                  ? 1200
+                  ? 400
                   : 2000;
 
     const lastAt = track.lastSkillAt.get(action) ?? 0;
@@ -646,7 +647,8 @@ export class PoliceRoomSim {
     }
 
     if (action === 'apex_drifter') {
-      track.apexDrifterUntil = now + 3000;
+      const durMs = durationMs === 8000 ? 8000 : durationMs === 5000 ? 5000 : 3000;
+      track.apexDrifterUntil = Math.max(track.apexDrifterUntil, now + durMs);
       track.lastSkillAt.set(action, now);
       return true;
     }

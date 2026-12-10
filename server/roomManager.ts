@@ -750,6 +750,7 @@ export class RoomManager {
       this.toSimPlayers(room, now),
       now,
       this.createPoliceCallbacks(room, now),
+      msg.durationMs,
     );
     if (!ok) return;
 
@@ -766,6 +767,15 @@ export class RoomManager {
       return;
     }
 
+    const clampedApexDurationMs =
+      msg.action === 'apex_drifter'
+        ? msg.durationMs === 8000
+          ? 8000
+          : msg.durationMs === 5000
+            ? 5000
+            : 3000
+        : undefined;
+
     this.broadcast(room, {
       type: 'skill_used',
       playerId: member.id,
@@ -774,6 +784,7 @@ export class RoomManager {
       y: msg.y,
       z: msg.z,
       yaw: msg.yaw,
+      ...(clampedApexDurationMs !== undefined ? { durationMs: clampedApexDurationMs } : {}),
     });
   }
 

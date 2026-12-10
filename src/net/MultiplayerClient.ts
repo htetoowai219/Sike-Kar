@@ -207,8 +207,17 @@ export class MultiplayerClient {
     y: number,
     z: number,
     yaw: number,
+    durationMs?: number,
   ): void {
-    this.send({ type: 'use_skill', action, x, y, z, yaw });
+    this.send({
+      type: 'use_skill',
+      action,
+      x,
+      y,
+      z,
+      yaw,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    });
   }
 
   sendPvpRam(targetId: string, closingSpeed: number, nx: number, nz: number): void {

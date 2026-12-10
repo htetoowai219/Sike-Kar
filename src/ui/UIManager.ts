@@ -17,7 +17,7 @@ import {
   SessionMode,
   SkillHudState,
   SkillId,
-  SkillKind,
+  SoloDifficulty,
   SurvivalDurationSec,
   WORLD_HALF_SIZE,
   isMpOnlySkill,
@@ -96,6 +96,7 @@ export interface UIActions {
   onSetMobileControlScheme: (scheme: MobileControlScheme) => void;
   onSetGameMode: (mode: GameMode) => void;
   onSetSurvivalDuration: (sec: SurvivalDurationSec) => void;
+  onSetSoloDifficulty: (difficulty: SoloDifficulty) => void;
   onSetSkill: (skill: SkillId) => void;
   onActivateSkill: () => void;
   onConfirmRoadBlocker: (x: number, z: number, spanAxis: RoadBlockerSpanAxis) => void;
@@ -177,12 +178,12 @@ export class UIManager {
   private readonly hudSkillSlot: HTMLButtonElement;
   private readonly hudSkillCdFill: HTMLElement;
   private readonly hudSkillImg: HTMLImageElement;
-  private readonly hudSkillKindBadge: HTMLElement;
   private readonly hudSkillChargesBadge: HTMLElement;
   private readonly hudSkillRechargeBar: HTMLElement;
   private readonly hudSkillBadge: HTMLElement;
   private readonly hudInteractBtn: HTMLButtonElement;
   private readonly hudInteractLabel: HTMLElement;
+  private readonly soloLivesEl: HTMLElement;
 
   // Telemetry & Ping pills
   private readonly hudTelemetryEl: HTMLElement;
@@ -209,10 +210,11 @@ export class UIManager {
   private readonly minimapCtx: CanvasRenderingContext2D;
 
   private readonly fullMapOverlayEl: HTMLElement;
+  private readonly fullMapCardEl: HTMLElement;
   private readonly fullMapCanvas: HTMLCanvasElement;
   private readonly fullMapCtx: CanvasRenderingContext2D;
-  private readonly fullMapTitleEl: HTMLElement;
   private readonly fullMapHintEl: HTMLElement;
+  private readonly fullMapCloseBtn: HTMLButtonElement;
   private readonly fullMapWarnEl: HTMLElement;
   private readonly fullMapConfirmBarEl: HTMLElement;
   private readonly fullMapConfirmBtn: HTMLButtonElement;
@@ -222,6 +224,26 @@ export class UIManager {
   private pendingBlocker: RoadBlockerPlacement | null = null;
   private hoverBlocker: RoadBlockerPlacement | null = null;
   private fullMapWarnTimeout: number | undefined;
+  private mapZoom = 1;
+  private mapCenterX = 0;
+  private mapCenterZ = 0;
+  private lastPlayerX = 0;
+  private lastPlayerZ = 38;
+  private fullMapOpenedAt = 0;
+  private overlayBackdropPointerDown = false;
+  private readonly activeMapPointers = new Map<number, { x: number; y: number }>();
+  private mapDragStartX = 0;
+  private mapDragStartY = 0;
+  private mapDragLastX = 0;
+  private mapDragLastY = 0;
+  private didMapDrag = false;
+  private wasPinching = false;
+  private pinchPrevDist = 0;
+  private pinchPrevMidX = 0;
+  private pinchPrevMidY = 0;
+  private lastTapAt = 0;
+  private lastTapX = 0;
+  private lastTapY = 0;
   private static readonly FULL_MAP_PAD = 22;
 
   // Dynamic screen buttons/elements
@@ -229,6 +251,7 @@ export class UIManager {
   private readonly schemeBtns = new Map<MobileControlScheme, HTMLButtonElement[]>();
   private readonly modeBtns = new Map<GameMode, HTMLButtonElement>();
   private readonly durationBtns = new Map<SurvivalDurationSec, HTMLButtonElement>();
+  private readonly difficultyBtns = new Map<SoloDifficulty, HTMLButtonElement>();
   private readonly durationRowEl: HTMLElement;
   private readonly skillSelectBtns = new Map<SkillId, HTMLButtonElement>();
   private readonly setupSkillCaptionEl: HTMLElement;
@@ -368,12 +391,12 @@ export class UIManager {
     this.hudSkillSlot = this.q('#hud-skill-slot') as HTMLButtonElement;
     this.hudSkillCdFill = this.q('#hud-skill-cd-fill');
     this.hudSkillImg = this.q('#hud-skill-img') as HTMLImageElement;
-    this.hudSkillKindBadge = this.q('#hud-skill-kind');
     this.hudSkillChargesBadge = this.q('#hud-skill-charges');
     this.hudSkillRechargeBar = this.q('#hud-skill-recharge');
     this.hudSkillBadge = this.q('#hud-skill-badge');
     this.hudInteractBtn = this.q('#hud-interact-btn') as HTMLButtonElement;
     this.hudInteractLabel = this.q('#hud-interact-label');
+    this.soloLivesEl = this.q('#hud-solo-lives');
 
     this.hudTelemetryEl = this.q('#hud-telemetry');
     this.hudTelPingEl = this.q('#hud-tel-ping');
@@ -396,10 +419,11 @@ export class UIManager {
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
 
     this.fullMapOverlayEl = this.q('#full-map-overlay');
+    this.fullMapCardEl = this.q('#full-map-card');
     this.fullMapCanvas = this.q('#full-map-canvas') as HTMLCanvasElement;
     this.fullMapCtx = this.fullMapCanvas.getContext('2d')!;
-    this.fullMapTitleEl = this.q('#full-map-title');
     this.fullMapHintEl = this.q('#full-map-hint');
+    this.fullMapCloseBtn = this.q('#btn-map-close') as HTMLButtonElement;
     this.fullMapWarnEl = this.q('#full-map-warn');
     this.fullMapConfirmBarEl = this.q('#full-map-confirm-bar');
     this.fullMapConfirmBtn = this.q('#btn-map-confirm') as HTMLButtonElement;
@@ -473,9 +497,6 @@ export class UIManager {
     const passiveSkillIds = allSkillIds.filter((id) => isPassiveSkill(id));
     const soloPassiveSkillIds = passiveSkillIds.filter((id) => !isMpOnlySkill(id));
 
-    const renderKindBadge = (kind: SkillKind): string =>
-      `<span class="skill-kind-badge" data-kind="${kind}">${kind === 'passive' ? 'P' : 'A'}</span>`;
-
     const renderChargeChip = (maxCharges?: number): string =>
       maxCharges && maxCharges > 1
         ? `<span class="skill-charge-chip">×${maxCharges}</span>`
@@ -486,10 +507,9 @@ export class UIManager {
         .map((id) => {
           const s = SKILLS_CATALOG[id];
           return `
-            <button type="button" class="skill-pick-btn" data-skill="${s.id}" aria-label="${s.name}">
-              <div class="medallion-frame" data-skill="${s.id}">
+            <button type="button" class="skill-pick-btn" data-skill="${s.id}" data-kind="${s.kind}" aria-label="${s.name}">
+              <div class="medallion-frame" data-skill="${s.id}" data-kind="${s.kind}">
                 <img class="skill-pick-img" src="${s.icon}" alt="${s.name}" />
-                ${renderKindBadge(s.kind)}
                 ${renderChargeChip(s.maxCharges)}
               </div>
               <span class="skill-pick-title">${s.name}</span>
@@ -508,9 +528,8 @@ export class UIManager {
           const mpBadge = s.mpOnly ? '<span class="guide-tag guide-tag-mp">MP ONLY</span>' : '';
           return `
             <div class="guide-row-item">
-              <div class="guide-thumb-wrap" data-skill="${s.id}">
+              <div class="guide-thumb-wrap" data-skill="${s.id}" data-kind="${s.kind}">
                 <img class="guide-thumb" src="${s.icon}" alt="${s.name}" />
-                ${renderKindBadge(s.kind)}
                 ${renderChargeChip(s.maxCharges)}
               </div>
               <div class="guide-row-copy">
@@ -564,8 +583,7 @@ export class UIManager {
           const s = SKILLS_CATALOG[id];
           const mpTag = s.mpOnly ? '<span class="mp-only-chip">MP</span>' : '';
           return `
-            <button type="button" class="mp-skill-pill" data-mp-skill="${s.id}" title="${s.shortDesc}">
-              ${renderKindBadge(s.kind)}
+            <button type="button" class="mp-skill-pill" data-mp-skill="${s.id}" data-kind="${s.kind}" title="${s.shortDesc}">
               <img src="${s.icon}" alt="${s.name}" />
               <span>${s.name}</span>
               ${renderChargeChip(s.maxCharges)}
@@ -601,6 +619,8 @@ export class UIManager {
           </div>
 
           <div class="heat-row" id="hud-heat-stars" title="Heat Level">${heatIconsHtml}</div>
+
+          <div class="solo-lives-pill hidden" id="hud-solo-lives" aria-label="Lives Remaining"></div>
 
           <div class="mp-scoreboard hidden" id="mp-scoreboard"></div>
         </div>
@@ -653,12 +673,14 @@ export class UIManager {
         <!-- Top Right: Compact Utility Buttons + Centered Rotating Radar -->
         <div class="hud-top-right">
           <div class="hud-util-row">
-            <button type="button" class="util-btn" id="btn-bell" title="Ring Bell (B)">
-              <img src="/assets/ui/bell.webp" alt="Bell" />
-            </button>
-            <button type="button" class="util-btn" id="btn-rearview" title="Look Back (C)">
-              <img src="/assets/ui/rearview.webp" alt="Rear" />
-            </button>
+            <div class="hud-drive-utils" id="hud-drive-utils">
+              <button type="button" class="util-btn" id="btn-bell" title="Ring Bell (B)">
+                <img src="/assets/ui/bell.webp" alt="Bell" draggable="false" />
+              </button>
+              <button type="button" class="util-btn" id="btn-rearview" title="Look Back (C)">
+                <img src="/assets/ui/rearview.webp" alt="Rear" draggable="false" />
+              </button>
+            </div>
             <button type="button" class="util-btn mobile-only-inline" id="btn-hud-fullscreen" title="Fullscreen">
               ${SVG_FULLSCREEN}
             </button>
@@ -707,16 +729,15 @@ export class UIManager {
         <div class="hud-bottom-right desktop-only">
           <div class="desktop-abilities">
             <button type="button" class="ability-slot item-slot disabled" id="hud-item-slot" title="Use Road Item (Q)">
-              <img class="slot-img hidden" id="hud-item-img" src="" alt="" />
+              <img class="slot-img hidden" id="hud-item-img" src="" alt="" draggable="false" />
               <span class="slot-empty" id="hud-item-empty">NO ITEM</span>
               <span class="slot-badge hidden" id="hud-item-count">×0</span>
               <span class="slot-key">Q</span>
             </button>
 
-            <button type="button" class="ability-slot skill-slot" id="hud-skill-slot" data-skill="boom" title="Activate Skill (E)">
+            <button type="button" class="ability-slot skill-slot" id="hud-skill-slot" data-skill="boom" data-kind="active" title="Activate Skill (E)">
               <div class="slot-cd-fill" id="hud-skill-cd-fill"></div>
-              <img class="slot-img" id="hud-skill-img" src="/assets/skills/boom.webp" alt="" />
-              <span class="skill-kind-badge" id="hud-skill-kind" data-kind="active">A</span>
+              <img class="slot-img" id="hud-skill-img" src="/assets/skills/boom.webp" alt="" draggable="false" />
               <span class="slot-charge-badge hidden" id="hud-skill-charges"></span>
               <div class="slot-recharge-bar" id="hud-skill-recharge"></div>
               <span class="slot-timer hidden" id="hud-skill-badge"></span>
@@ -744,16 +765,16 @@ export class UIManager {
 
       <!-- Live Full-Town Map Overlay (M on PC / Tap Radar on Mobile / Target Mode for Road Blocker) -->
       <div class="full-map-overlay hidden" id="full-map-overlay" role="dialog" aria-label="Full Town Map">
-        <div class="full-map-card">
+        <div class="full-map-card" id="full-map-card">
           <div class="full-map-head">
-            <span class="ticket-kicker" id="full-map-title">YANGON STREET GRID</span>
-            <span class="full-map-hint" id="full-map-hint">CLICK ANYWHERE OR PRESS M / ESC TO CLOSE</span>
+            <span class="full-map-hint" id="full-map-hint">SCROLL / PINCH ZOOM · DRAG TO PAN · M / ESC TO CLOSE</span>
+            <button type="button" class="full-map-close-btn" id="btn-map-close" aria-label="Close Map">×</button>
           </div>
           <canvas id="full-map-canvas" width="560" height="560"></canvas>
           <div class="full-map-warn hidden" id="full-map-warn"></div>
           <div class="full-map-confirm-bar hidden" id="full-map-confirm-bar">
             <button type="button" class="t-btn t-btn-primary t-btn-sm" id="btn-map-confirm" disabled>
-              PLACE BARRIER [ENTER]
+              PLACE BARRIER [SPACE]
             </button>
             <button type="button" class="t-btn t-btn-sm" id="btn-map-cancel">CANCEL [ESC]</button>
           </div>
@@ -841,6 +862,15 @@ export class UIManager {
               <button type="button" class="dur-btn" data-dur="60">1 MIN (1 FARE)</button>
               <button type="button" class="dur-btn" data-dur="180">3 MIN (3 FARES)</button>
               <button type="button" class="dur-btn" data-dur="300">5 MIN (5 FARES)</button>
+            </div>
+          </div>
+
+          <div class="duration-strip" id="setup-difficulty-row">
+            <span class="strip-label">DIFFICULTY &amp; LIVES</span>
+            <div class="duration-pills">
+              <button type="button" class="dur-btn" data-diff="easy">EASY (3 LIVES)</button>
+              <button type="button" class="dur-btn" data-diff="normal">NORMAL (2 LIVES)</button>
+              <button type="button" class="dur-btn" data-diff="hard">HARD (1 LIFE)</button>
             </div>
           </div>
 
@@ -990,8 +1020,8 @@ export class UIManager {
                 <div class="guide-row-item">
                   <img class="guide-thumb" src="/assets/ui/drift.webp" alt="" />
                   <div class="guide-row-copy">
-                    <div class="guide-row-head"><strong>DRIFT &amp; CURFEW</strong><span class="guide-tag">SPACE / TOUCH</span></div>
-                    <p>Hold Drift while steering to charge Tier 1 (Gold) or Tier 2 (Crimson) turbo boosts. Do not hide along the outer perimeter fence—loitering 3s triggers a 5s curfew countdown.</p>
+                    <div class="guide-row-head"><strong>DRIFT &amp; CURFEW</strong><span class="guide-tag">SPACE / RIGHT-CLICK / TOUCH</span></div>
+                    <p>Hold Drift (or Right-Click on PC) while steering to charge Tier 1 (Gold) or Tier 2 (Crimson) turbo boosts. Do not hide along the outer perimeter fence—loitering 3s triggers a 5s curfew countdown.</p>
                   </div>
                 </div>
               </div>
@@ -1087,8 +1117,8 @@ export class UIManager {
           </div>
 
           <div class="controls-legend">
-            <span><strong>PC</strong>: WASD/Arrows Drive · Space Drift (or Straight Accel) · E Skill · Q Item · F Pickup/Drop · B Bell · C Rear · M Map · N Mute</span>
-            <span><strong>MOBILE</strong>: Joy (Omni-Stick + Drift/Accel) · Buttons (Pedals + Accel + [↞ ◀ ▶ ↠]) · Tap Map</span>
+            <span><strong>PC</strong>: WASD/Arrows Drive · Space / Right-Click Drift (or Accel + Drift) · E Skill · Q Item · F Pickup/Drop · B Bell · C Rear · M Map · N Mute</span>
+            <span><strong>MOBILE</strong>: Joy (Omni-Stick + Accel + Drift) · Buttons (Pedals + Accel + [↞ ◀ ▶ ↠]) · Tap/Pinch Map</span>
           </div>
         </div>
       </section>
@@ -1206,6 +1236,11 @@ export class UIManager {
     this.root.querySelectorAll<HTMLButtonElement>('[data-dur]').forEach((btn) => {
       const sec = Number(btn.dataset.dur) as SurvivalDurationSec;
       this.durationBtns.set(sec, btn);
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
+      const diff = btn.dataset.diff as SoloDifficulty | undefined;
+      if (diff) this.difficultyBtns.set(diff, btn);
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('.skill-pick-btn[data-skill]').forEach((btn) => {
@@ -1348,12 +1383,15 @@ export class UIManager {
       );
     }
 
-    // Mode / duration / skill setup
+    // Mode / duration / difficulty / skill setup
     for (const [mode, btn] of this.modeBtns) {
       btn.addEventListener('click', () => this.actions.onSetGameMode(mode));
     }
     for (const [sec, btn] of this.durationBtns) {
       btn.addEventListener('click', () => this.actions.onSetSurvivalDuration(sec));
+    }
+    for (const [diff, btn] of this.difficultyBtns) {
+      btn.addEventListener('click', () => this.actions.onSetSoloDifficulty(diff));
     }
     for (const [skillId, btn] of this.skillSelectBtns) {
       btn.addEventListener('click', () => this.actions.onSetSkill(skillId));
@@ -1398,6 +1436,10 @@ export class UIManager {
       }
     });
 
+    this.hudEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
+
     // Live Full-Town Map open (tap radar) & view/target-mode interactions
     this.radarFrameEl.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -1410,47 +1452,214 @@ export class UIManager {
     });
     this.fullMapOverlayEl.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      this.overlayBackdropPointerDown = e.target === this.fullMapOverlayEl;
     });
     this.fullMapOverlayEl.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const validBackdropDismiss =
+        e.target === this.fullMapOverlayEl &&
+        this.overlayBackdropPointerDown &&
+        performance.now() - this.fullMapOpenedAt > 250;
+      this.overlayBackdropPointerDown = false;
+      if (!validBackdropDismiss) return;
       if (this.fullMapMode === 'view') {
         this.closeFullMap();
-      } else if (e.target === this.fullMapOverlayEl) {
+      } else {
         this.cancelRoadBlockerTargetMode();
       }
     });
+    this.fullMapCardEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+    this.fullMapCloseBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.isRoadBlockerTargetMode()) {
+        this.cancelRoadBlockerTargetMode();
+      } else {
+        this.closeFullMap();
+      }
+    });
 
-    const getCanvasSnap = (e: PointerEvent): RoadBlockerPlacement | null => {
+    const getCanvasCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
       const rect = this.fullMapCanvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
-      const cx = ((e.clientX - rect.left) / rect.width) * this.fullMapCanvas.width;
-      const cy = ((e.clientY - rect.top) / rect.height) * this.fullMapCanvas.height;
-      const worldPt = this.fullMapToWorld(cx, cy);
+      return {
+        x: ((clientX - rect.left) / rect.width) * this.fullMapCanvas.width,
+        y: ((clientY - rect.top) / rect.height) * this.fullMapCanvas.height,
+      };
+    };
+
+    const getCanvasSnap = (e: PointerEvent): RoadBlockerPlacement | null => {
+      const pt = getCanvasCoords(e.clientX, e.clientY);
+      if (!pt) return null;
+      const worldPt = this.fullMapToWorld(pt.x, pt.y);
       return snapWorldPointToRoadBlocker(worldPt.x, worldPt.z);
     };
 
-    this.fullMapCanvas.addEventListener('pointermove', (e) => {
-      if (!this.isRoadBlockerTargetMode() || e.pointerType === 'touch') return;
-      this.hoverBlocker = getCanvasSnap(e);
+    this.fullMapCanvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
     });
+
+    this.fullMapCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.fullMapOpen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pt = getCanvasCoords(e.clientX, e.clientY);
+        if (!pt) return;
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        this.zoomMapAtCanvasPoint(pt.x, pt.y, this.mapZoom * factor);
+      },
+      { passive: false },
+    );
+
+    this.fullMapCanvas.addEventListener('pointermove', (e) => {
+      if (!this.fullMapOpen) return;
+      const pt = getCanvasCoords(e.clientX, e.clientY);
+      if (!pt) return;
+
+      if (this.activeMapPointers.has(e.pointerId)) {
+        this.activeMapPointers.set(e.pointerId, pt);
+      }
+
+      if (this.activeMapPointers.size === 2) {
+        e.preventDefault();
+        this.wasPinching = true;
+        this.didMapDrag = true;
+        const pts = Array.from(this.activeMapPointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        const inner = this.fullMapCanvas.width - UIManager.FULL_MAP_PAD * 2;
+        const span = (WORLD_HALF_SIZE * 2) / this.mapZoom;
+        this.mapCenterX -= ((midX - this.pinchPrevMidX) / inner) * span;
+        this.mapCenterZ -= ((midY - this.pinchPrevMidY) / inner) * span;
+        this.clampMapCamera();
+        if (this.pinchPrevDist > 8 && dist > 8) {
+          this.zoomMapAtCanvasPoint(midX, midY, this.mapZoom * (dist / this.pinchPrevDist));
+        }
+        this.pinchPrevDist = dist;
+        this.pinchPrevMidX = midX;
+        this.pinchPrevMidY = midY;
+        return;
+      }
+
+      if (this.activeMapPointers.size === 1 && this.activeMapPointers.has(e.pointerId)) {
+        e.preventDefault();
+        const totalMove = Math.hypot(pt.x - this.mapDragStartX, pt.y - this.mapDragStartY);
+        if (totalMove > 6) {
+          this.didMapDrag = true;
+          this.fullMapCanvas.classList.add('is-dragging');
+        }
+        if (this.didMapDrag) {
+          const inner = this.fullMapCanvas.width - UIManager.FULL_MAP_PAD * 2;
+          const span = (WORLD_HALF_SIZE * 2) / this.mapZoom;
+          this.mapCenterX -= ((pt.x - this.mapDragLastX) / inner) * span;
+          this.mapCenterZ -= ((pt.y - this.mapDragLastY) / inner) * span;
+          this.clampMapCamera();
+        }
+        this.mapDragLastX = pt.x;
+        this.mapDragLastY = pt.y;
+        return;
+      }
+
+      if (this.isRoadBlockerTargetMode() && e.pointerType !== 'touch') {
+        this.hoverBlocker = getCanvasSnap(e);
+      }
+    });
+
     this.fullMapCanvas.addEventListener('pointerleave', () => {
       this.hoverBlocker = null;
     });
+
     this.fullMapCanvas.addEventListener('pointerdown', (e) => {
-      if (!this.isRoadBlockerTargetMode()) return;
+      if (!this.fullMapOpen) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const snapped = getCanvasSnap(e);
-      if (snapped) {
-        this.pendingBlocker = snapped;
-        this.fullMapConfirmBtn.disabled = false;
-        this.fullMapWarnEl.classList.add('hidden');
-        window.clearTimeout(this.fullMapWarnTimeout);
-      } else {
-        this.showFullMapWarning('CLICK CLOSER TO A ROAD');
+      const pt = getCanvasCoords(e.clientX, e.clientY);
+      if (!pt) return;
+      try {
+        this.fullMapCanvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+      this.activeMapPointers.set(e.pointerId, pt);
+      if (this.activeMapPointers.size === 1) {
+        this.didMapDrag = false;
+        this.wasPinching = false;
+        this.mapDragStartX = pt.x;
+        this.mapDragStartY = pt.y;
+        this.mapDragLastX = pt.x;
+        this.mapDragLastY = pt.y;
+      } else if (this.activeMapPointers.size === 2) {
+        this.wasPinching = true;
+        this.didMapDrag = true;
+        this.fullMapCanvas.classList.remove('is-dragging');
+        const pts = Array.from(this.activeMapPointers.values());
+        this.pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
+        this.pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
       }
     });
+
+    const onMapPointerEnd = (e: PointerEvent) => {
+      const wasActive = this.activeMapPointers.delete(e.pointerId);
+      this.fullMapCanvas.classList.remove('is-dragging');
+      if (this.activeMapPointers.size < 2) {
+        this.pinchPrevDist = 0;
+      }
+      if (this.activeMapPointers.size === 1) {
+        const remaining = Array.from(this.activeMapPointers.values())[0];
+        if (remaining) {
+          this.mapDragStartX = remaining.x;
+          this.mapDragStartY = remaining.y;
+          this.mapDragLastX = remaining.x;
+          this.mapDragLastY = remaining.y;
+        }
+        return;
+      }
+      if (!wasActive) return;
+
+      if (
+        e.type === 'pointerup' &&
+        this.isRoadBlockerTargetMode() &&
+        !this.didMapDrag &&
+        !this.wasPinching
+      ) {
+        const snapped = getCanvasSnap(e);
+        if (snapped) {
+          const now = performance.now();
+          const isDoubleTap =
+            now - this.lastTapAt <= 320 &&
+            Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY) <= 24;
+          this.pendingBlocker = snapped;
+          this.fullMapConfirmBtn.disabled = false;
+          this.fullMapWarnEl.classList.add('hidden');
+          window.clearTimeout(this.fullMapWarnTimeout);
+          if (isDoubleTap) {
+            this.lastTapAt = 0;
+            this.confirmPendingRoadBlocker();
+          } else {
+            this.lastTapAt = now;
+            this.lastTapX = e.clientX;
+            this.lastTapY = e.clientY;
+          }
+        } else {
+          this.lastTapAt = 0;
+          this.showFullMapWarning('TAP CLOSER TO A ROAD');
+        }
+      }
+      this.wasPinching = false;
+      this.didMapDrag = false;
+    };
+
+    this.fullMapCanvas.addEventListener('pointerup', onMapPointerEnd);
+    this.fullMapCanvas.addEventListener('pointercancel', onMapPointerEnd);
+    this.fullMapCanvas.addEventListener('lostpointercapture', onMapPointerEnd);
 
     this.fullMapConfirmBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -1525,11 +1734,18 @@ export class UIManager {
     };
     this.rearViewBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      e.stopPropagation();
+      try {
+        this.rearViewBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
       setRear(true);
     });
     const clearRear = () => setRear(false);
     this.rearViewBtn.addEventListener('pointerup', clearRear);
     this.rearViewBtn.addEventListener('pointercancel', clearRear);
+    this.rearViewBtn.addEventListener('lostpointercapture', clearRear);
     this.rearViewBtn.addEventListener('pointerleave', clearRear);
   }
 
@@ -1540,7 +1756,7 @@ export class UIManager {
         ? `PASSIVE · ${s.passiveSubtitle.toUpperCase()}`
         : s.cooldownLabel;
     this.setupSkillCaptionEl.innerHTML = `
-      <div class="setup-hero-medallion" data-skill="${s.id}">
+      <div class="setup-hero-medallion" data-skill="${s.id}" data-kind="${s.kind}">
         <img src="${s.icon}" alt="${s.name}" />
       </div>
       <div class="setup-hero-copy">
@@ -1836,7 +2052,7 @@ export class UIManager {
         this.driftStatusEl.textContent = tier === 2 ? 'SUPER CHARGE!' : tier === 1 ? 'BOOST READY' : 'DRIFTING...';
       } else {
         this.driftStatusEl.textContent =
-          this.currentSkillId === 'accelerate' ? 'ACCEL / DRIFT READY' : 'DRIFT READY';
+          this.currentSkillId === 'accelerate' ? 'ACCEL + DRIFT READY' : 'DRIFT READY';
       }
     });
 
@@ -1902,28 +2118,26 @@ export class UIManager {
           skill.targetingActive);
       const hasCharge = skill.charges > 0;
       const isZeroChargeCd =
-        !skill.isPassive && !hasCharge && skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
+        skill.maxCharges > 0 && !hasCharge && skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
       const isRechargingPartial =
-        !skill.isPassive &&
+        skill.maxCharges > 1 &&
         hasCharge &&
         skill.charges < skill.maxCharges &&
         skill.cooldownRemaining > 0;
       const passiveAlert = !isJammed && skill.isPassive && Boolean(skill.passiveAlert);
 
       this.hudSkillSlot.dataset.skill = skill.skillId;
+      this.hudSkillSlot.dataset.kind = skill.kind;
       this.hudSkillSlot.title = skill.isPassive
         ? skill.skillId === 'accelerate'
-          ? 'Accelerate (Passive · Hold Drift Straight)'
+          ? 'Accelerate (Passive · Hold Drift for Boost)'
           : `${skill.name} (Passive)`
         : 'Activate Skill (E)';
       if (this.hudSkillImg.getAttribute('src') !== skill.icon) {
         this.hudSkillImg.src = skill.icon;
       }
 
-      this.hudSkillKindBadge.dataset.kind = skill.kind;
-      this.hudSkillKindBadge.textContent = skill.isPassive ? 'P' : 'A';
-
-      const showCharges = !skill.isPassive && skill.maxCharges > 1;
+      const showCharges = skill.maxCharges > 1;
       this.hudSkillChargesBadge.classList.toggle('hidden', !showCharges);
       if (showCharges) {
         this.hudSkillChargesBadge.textContent = String(skill.charges);
@@ -1944,7 +2158,10 @@ export class UIManager {
         this.hudSkillBadge.classList.add('is-jammed');
         cdPct = 100;
       } else if (skill.isPassive) {
-        cdPct = 0;
+        cdPct =
+          isZeroChargeCd && skill.maxCooldown > 0
+            ? Math.min(1, skill.cooldownRemaining / skill.maxCooldown) * 100
+            : 0;
         this.hudSkillBadge.textContent = skill.passiveStatusText;
         this.hudSkillBadge.classList.remove('hidden', 'is-jammed');
         this.hudSkillBadge.classList.add('is-passive-badge');
@@ -2059,6 +2276,7 @@ export class UIManager {
     const isMobile = s.platformMode === 'mobile';
     document.body.classList.toggle('platform-mobile', isMobile);
     document.body.classList.toggle('platform-pc', !isMobile);
+    document.body.classList.toggle('mobile-scheme-buttons', isMobile && s.mobileControlScheme === 'buttons');
 
     this.hudMuteBtn.innerHTML = s.muted ? SVG_VOLUME_OFF : SVG_VOLUME_ON;
     this.muteToggleBtn.textContent = s.muted ? 'MUTED' : 'ON';
@@ -2083,6 +2301,9 @@ export class UIManager {
     }
     for (const [sec, btn] of this.durationBtns) {
       btn.classList.toggle('active', sec === s.survivalDuration);
+    }
+    for (const [diff, btn] of this.difficultyBtns) {
+      btn.classList.toggle('active', diff === s.soloDifficulty);
     }
     const soloSkill = isMpOnlySkill(s.selectedSkill) ? 'boom' : s.selectedSkill;
     for (const [skillId, btn] of this.skillSelectBtns) {
@@ -2124,6 +2345,7 @@ export class UIManager {
       this.hudItemSlot.classList.remove('hidden');
       this.hudInteractBtn.classList.remove('hidden');
       this.mpScoreboardEl.classList.remove('hidden');
+      this.soloLivesEl.classList.add('hidden');
       this.mpRespawnBannerEl.classList.add('hidden');
       this.graceBannerEl.classList.add('hidden');
       this.extractionBannerEl.classList.add('hidden');
@@ -2232,6 +2454,21 @@ export class UIManager {
     if (active) {
       this.mpRespawnBannerEl.textContent = `${reasonLabel} — RESPAWNING IN ${secondsLeft.toFixed(1)}s`;
     }
+  }
+
+  updateSoloLives(remaining: number, maxLives: number): void {
+    if (this.sessionMode === 'multiplayer') {
+      this.soloLivesEl.classList.add('hidden');
+      return;
+    }
+    this.soloLivesEl.classList.remove('hidden');
+    const total = Math.max(1, maxLives);
+    const left = Math.max(0, Math.min(total, remaining));
+    let hearts = '';
+    for (let i = 0; i < total; i++) {
+      hearts += `<span class="life-heart${i < left ? '' : ' is-lost'}">♥</span>`;
+    }
+    this.soloLivesEl.innerHTML = `<span class="lives-lbl">LIVES</span>${hearts}`;
   }
 
   setMpEntryState(opts: {
@@ -2631,6 +2868,11 @@ export class UIManager {
 
   clearTransientHolds(): void {
     this.touchController.reset();
+    this.activeMapPointers.clear();
+    this.didMapDrag = false;
+    this.wasPinching = false;
+    this.pinchPrevDist = 0;
+    this.fullMapCanvas.classList.remove('is-dragging');
   }
 
   isFullMapOpen(): boolean {
@@ -2645,11 +2887,21 @@ export class UIManager {
     if (this.currentState !== 'playing') return;
     this.fullMapOpen = true;
     this.fullMapMode = 'road_blocker';
+    this.mapZoom = 2.2;
+    this.mapCenterX = this.lastPlayerX;
+    this.mapCenterZ = this.lastPlayerZ;
+    this.clampMapCamera();
+    this.fullMapOpenedAt = performance.now();
+    this.overlayBackdropPointerDown = false;
+    this.activeMapPointers.clear();
+    this.didMapDrag = false;
+    this.wasPinching = false;
+    this.lastTapAt = 0;
+    this.fullMapCanvas.classList.remove('is-dragging');
     this.pendingBlocker = null;
     this.hoverBlocker = null;
     this.fullMapConfirmBtn.disabled = true;
-    this.fullMapTitleEl.textContent = 'ROAD BLOCKER — SELECT ROAD';
-    this.fullMapHintEl.textContent = 'TAP ROAD TO AIM · CONFIRM TO PLACE · ESC TO CANCEL';
+    this.fullMapHintEl.textContent = 'DOUBLE-TAP ROAD TO PLACE · SPACE CONFIRM · DRAG/ZOOM';
     this.fullMapWarnEl.classList.add('hidden');
     window.clearTimeout(this.fullMapWarnTimeout);
     this.fullMapConfirmBarEl.classList.remove('hidden');
@@ -2695,8 +2947,17 @@ export class UIManager {
     } else {
       this.fullMapOpen = true;
       this.fullMapMode = 'view';
-      this.fullMapTitleEl.textContent = 'YANGON STREET GRID';
-      this.fullMapHintEl.textContent = 'CLICK ANYWHERE OR PRESS M / ESC TO CLOSE';
+      this.mapZoom = 1;
+      this.mapCenterX = 0;
+      this.mapCenterZ = 0;
+      this.fullMapOpenedAt = performance.now();
+      this.overlayBackdropPointerDown = false;
+      this.activeMapPointers.clear();
+      this.didMapDrag = false;
+      this.wasPinching = false;
+      this.lastTapAt = 0;
+      this.fullMapCanvas.classList.remove('is-dragging');
+      this.fullMapHintEl.textContent = 'SCROLL / PINCH ZOOM · DRAG TO PAN · M / ESC TO CLOSE';
       this.fullMapConfirmBarEl.classList.add('hidden');
       this.fullMapWarnEl.classList.add('hidden');
       this.fullMapOverlayEl.classList.remove('is-target-mode', 'hidden');
@@ -2707,26 +2968,52 @@ export class UIManager {
     if (!this.fullMapOpen) return;
     this.fullMapOpen = false;
     this.fullMapMode = 'view';
+    this.activeMapPointers.clear();
+    this.didMapDrag = false;
+    this.wasPinching = false;
+    this.overlayBackdropPointerDown = false;
+    this.fullMapCanvas.classList.remove('is-dragging');
     this.pendingBlocker = null;
     this.hoverBlocker = null;
     this.fullMapConfirmBtn.disabled = true;
     window.clearTimeout(this.fullMapWarnTimeout);
     this.fullMapWarnEl.classList.add('hidden');
     this.fullMapConfirmBarEl.classList.add('hidden');
-    this.fullMapTitleEl.textContent = 'YANGON STREET GRID';
-    this.fullMapHintEl.textContent = 'CLICK ANYWHERE OR PRESS M / ESC TO CLOSE';
+    this.fullMapHintEl.textContent = 'SCROLL / PINCH ZOOM · DRAG TO PAN · M / ESC TO CLOSE';
     this.fullMapOverlayEl.classList.remove('is-target-mode');
     this.fullMapOverlayEl.classList.add('hidden');
+  }
+
+  private clampMapCamera(): void {
+    this.mapZoom = Math.max(1, Math.min(3.2, this.mapZoom));
+    const halfSpan = WORLD_HALF_SIZE / this.mapZoom;
+    const maxCenter = Math.max(0, WORLD_HALF_SIZE - halfSpan);
+    this.mapCenterX = Math.max(-maxCenter, Math.min(maxCenter, this.mapCenterX));
+    this.mapCenterZ = Math.max(-maxCenter, Math.min(maxCenter, this.mapCenterZ));
+  }
+
+  private zoomMapAtCanvasPoint(cx: number, cy: number, nextZoom: number): void {
+    const before = this.fullMapToWorld(cx, cy);
+    const pad = UIManager.FULL_MAP_PAD;
+    const inner = this.fullMapCanvas.width - pad * 2;
+    this.mapZoom = Math.max(1, Math.min(3.2, nextZoom));
+    const newSpan = (WORLD_HALF_SIZE * 2) / this.mapZoom;
+    const fracX = (cx - pad) / inner - 0.5;
+    const fracY = (cy - pad) / inner - 0.5;
+    this.mapCenterX = before.x - fracX * newSpan;
+    this.mapCenterZ = before.z - fracY * newSpan;
+    this.clampMapCamera();
   }
 
   /** Converts world (x, z) coordinates to north-up full-map canvas pixel coordinates. */
   worldToFullMap(wx: number, wz: number): { x: number; y: number } {
     const pad = UIManager.FULL_MAP_PAD;
     const inner = this.fullMapCanvas.width - pad * 2;
-    const span = WORLD_HALF_SIZE * 2;
+    const halfSpan = WORLD_HALF_SIZE / this.mapZoom;
+    const span = halfSpan * 2;
     return {
-      x: pad + ((wx + WORLD_HALF_SIZE) / span) * inner,
-      y: pad + ((wz + WORLD_HALF_SIZE) / span) * inner,
+      x: pad + ((wx - this.mapCenterX + halfSpan) / span) * inner,
+      y: pad + ((wz - this.mapCenterZ + halfSpan) / span) * inner,
     };
   }
 
@@ -2734,10 +3021,11 @@ export class UIManager {
   fullMapToWorld(cx: number, cy: number): { x: number; z: number } {
     const pad = UIManager.FULL_MAP_PAD;
     const inner = this.fullMapCanvas.width - pad * 2;
-    const span = WORLD_HALF_SIZE * 2;
+    const halfSpan = WORLD_HALF_SIZE / this.mapZoom;
+    const span = halfSpan * 2;
     return {
-      x: ((cx - pad) / inner) * span - WORLD_HALF_SIZE,
-      z: ((cy - pad) / inner) * span - WORLD_HALF_SIZE,
+      x: ((cx - pad) / inner) * span - halfSpan + this.mapCenterX,
+      z: ((cy - pad) / inner) * span - halfSpan + this.mapCenterZ,
     };
   }
 
@@ -2865,6 +3153,8 @@ export class UIManager {
     totalRiders?: number,
     crates: CrateRadarMarker[] = [],
   ): void {
+    this.lastPlayerX = playerX;
+    this.lastPlayerZ = playerZ;
     this.displayedScore += (this.targetScore - this.displayedScore) * 0.22;
     this.scoreValEl.textContent = Math.round(this.displayedScore).toLocaleString();
 
@@ -3190,7 +3480,7 @@ export class UIManager {
     const size = this.fullMapCanvas.width;
     const pad = UIManager.FULL_MAP_PAD;
     const inner = size - pad * 2;
-    const scale = inner / (WORLD_HALF_SIZE * 2);
+    const scale = (inner / (WORLD_HALF_SIZE * 2)) * this.mapZoom;
 
     ctx.clearRect(0, 0, size, size);
 
@@ -3198,9 +3488,14 @@ export class UIManager {
     ctx.fillStyle = '#14110f';
     ctx.fillRect(0, 0, size, size);
 
-    // Perimeter bounds box
+    // Viewport fill & clip so zoomed world stays crisp inside frame
     ctx.fillStyle = '#1b1714';
     ctx.fillRect(pad, pad, inner, inner);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad, pad, inner, inner);
+    ctx.clip();
 
     // Subtle city blocks tint between avenues
     ctx.fillStyle = 'rgba(46, 39, 33, 0.42)';
@@ -3274,12 +3569,11 @@ export class UIManager {
     ctx.stroke();
 
     // 3. Curfew perimeter border
+    const tl = this.worldToFullMap(-WORLD_HALF_SIZE, -WORLD_HALF_SIZE);
+    const br = this.worldToFullMap(WORLD_HALF_SIZE, WORLD_HALF_SIZE);
     ctx.strokeStyle = '#c8372d';
     ctx.lineWidth = 2;
-    ctx.strokeRect(pad, pad, inner, inner);
-
-    // Compass "N" tag top-left
-    this.drawBadgeCircle(ctx, pad + 12, pad + 12, '#090706', '#e5a93b', 'N', '#e5a93b', 9.5);
+    ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
 
     // 4. Town Landmarks
     for (const lm of world.landmarks) {
@@ -3501,5 +3795,30 @@ export class UIManager {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    ctx.restore();
+
+    // Outer viewport border + HUD overlays above clipped world
+    ctx.strokeStyle = 'rgba(229, 169, 59, 0.32)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(pad, pad, inner, inner);
+
+    this.drawBadgeCircle(ctx, pad + 12, pad + 12, '#090706', '#e5a93b', 'N', '#e5a93b', 9.5);
+
+    if (this.mapZoom > 1.02) {
+      const label = `${this.mapZoom.toFixed(1)}×`;
+      ctx.save();
+      ctx.fillStyle = 'rgba(9, 7, 6, 0.85)';
+      ctx.strokeStyle = '#e5a93b';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(pad + inner - 48, pad + 4, 44, 18);
+      ctx.strokeRect(pad + inner - 48, pad + 4, 44, 18);
+      ctx.fillStyle = '#e5a93b';
+      ctx.font = '900 10px "Trebuchet MS", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, pad + inner - 26, pad + 13.5);
+      ctx.restore();
+    }
   }
 }

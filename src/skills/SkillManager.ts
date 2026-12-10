@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  ApexDriftTier,
   EventBus,
   SKILLS_CATALOG,
   SkillHighlight,
@@ -51,6 +52,7 @@ export class SkillManager {
   private gasLevel = 1.0;
   private gasIdleRemaining = 0;
   private isAccelerating = false;
+  private gasDepleted = false;
 
   private roleModelWantedSec = 0;
   private lastShield = 0;
@@ -60,8 +62,9 @@ export class SkillManager {
   private readonly traceAnchorMesh: THREE.Mesh;
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpPush = new THREE.Vector3();
+  private readonly apexCooldownQueue: number[] = [];
   private mpSkillHook:
-    | ((action: MpSkillAction, x: number, y: number, z: number, yaw: number) => void)
+    | ((action: MpSkillAction, x: number, y: number, z: number, yaw: number, durationMs?: number) => void)
     | null = null;
 
   constructor(
@@ -86,7 +89,9 @@ export class SkillManager {
   }
 
   setMultiplayerHook(
-    hook: ((action: MpSkillAction, x: number, y: number, z: number, yaw: number) => void) | null,
+    hook:
+      | ((action: MpSkillAction, x: number, y: number, z: number, yaw: number, durationMs?: number) => void)
+      | null,
   ): void {
     this.mpSkillHook = hook;
   }
@@ -103,16 +108,25 @@ export class SkillManager {
     const meta = SKILLS_CATALOG[skillId];
     const isPassive = isPassiveSkill(skillId);
     const baseCd = this.defaultCooldownFor(skillId);
-    this.maxCharges = isPassive ? 0 : (meta.maxCharges ?? 1);
-    this.charges = isPassive ? 0 : 1;
-    this.maxCooldown = baseCd;
-    this.cooldownRemaining = !isPassive && this.charges < this.maxCharges ? baseCd : 0;
+    this.apexCooldownQueue.length = 0;
+    if (skillId === 'godlike_drifter') {
+      this.maxCharges = 2;
+      this.charges = 2;
+      this.maxCooldown = 0;
+      this.cooldownRemaining = 0;
+    } else {
+      this.maxCharges = isPassive ? 0 : (meta.maxCharges ?? 1);
+      this.charges = isPassive ? 0 : 1;
+      this.maxCooldown = baseCd;
+      this.cooldownRemaining = !isPassive && this.charges < this.maxCharges ? baseCd : 0;
+    }
     this.activeRemaining = 0;
     this.maxActive = 0;
     this.disabledRemaining = 0;
     this.gasLevel = 1.0;
     this.gasIdleRemaining = 0;
     this.isAccelerating = false;
+    this.gasDepleted = false;
     this.roleModelWantedSec = 0;
     this.lastShield = 0;
     this.lastMaxShield = skillId === 'guardian' ? 20 : 0;
@@ -126,6 +140,12 @@ export class SkillManager {
 
   onRespawn(player: SikeKarController): void {
     this.cancelRoadBlockerTargeting();
+    this.apexCooldownQueue.length = 0;
+    if (this.skillId === 'godlike_drifter') {
+      this.charges = 2;
+      this.cooldownRemaining = 0;
+      this.maxCooldown = 0;
+    }
     this.activeRemaining = 0;
     this.maxActive = 0;
     this.disabledRemaining = 0;
@@ -136,6 +156,7 @@ export class SkillManager {
     this.gasLevel = 1.0;
     this.gasIdleRemaining = 0;
     this.isAccelerating = false;
+    this.gasDepleted = false;
     player.setAccelerateActive(false);
     player.setPassiveSuppressed(false);
     player.setApexDrifterActive(false);
@@ -229,20 +250,48 @@ export class SkillManager {
     this.roleModelWantedSec = Math.max(0, sec);
   }
 
-  onGodlikeDriftExit(player: SikeKarController, onCameraTrauma: (amount: number) => void): void {
-    if (this.skillId !== 'godlike_drifter' || this.disabledRemaining > 0 || player.wreckedLocked) {
+  onApexDriftExit(
+    tier: ApexDriftTier,
+    player: SikeKarController,
+    onCameraTrauma: (amount: number) => void,
+  ): void {
+    if (
+      this.skillId !== 'godlike_drifter' ||
+      this.disabledRemaining > 0 ||
+      player.wreckedLocked ||
+      this.charges <= 0
+    ) {
       return;
     }
-    this.maxActive = 3.0;
-    this.activeRemaining = 3.0;
+    const duration = tier === 4 ? 8.0 : tier === 3 ? 5.0 : 3.0;
+    const cd = tier === 4 ? 15.0 : tier === 3 ? 10.0 : 5.0;
+    const label = tier === 4 ? 'GOD-LIKE APEX' : tier === 3 ? 'MONSTER APEX' : 'SUPER APEX';
+
+    this.charges = Math.max(0, this.charges - 1);
+    if (this.cooldownRemaining <= 0) {
+      this.maxCooldown = cd;
+      this.cooldownRemaining = cd;
+    } else {
+      this.apexCooldownQueue.push(cd);
+    }
+
+    this.activeRemaining = Math.max(this.activeRemaining, duration);
+    this.maxActive = Math.max(this.maxActive, this.activeRemaining);
     player.setApexDrifterActive(true);
     this.sound.playBoost(true);
     this.fx.spawnBoostBurst(player.position, true);
     this.fx.spawnSkillVfx('godlike_drifter', player.position);
     this.fx.spawnOverheadSkillIcon('godlike_drifter', () => player.position);
-    onCameraTrauma(0.32);
-    this.bus.emit('popup', { text: 'APEX DRIFTER! 3s IMMUNE + BOOST', tone: 'gold' });
-    this.mpSkillHook?.('apex_drifter', player.position.x, player.position.y, player.position.z, player.yaw);
+    onCameraTrauma(tier === 4 ? 0.36 : tier === 3 ? 0.28 : 0.22);
+    this.bus.emit('popup', { text: `${label}! ${duration}s IMMUNE + BOOST`, tone: 'gold' });
+    this.mpSkillHook?.(
+      'apex_drifter',
+      player.position.x,
+      player.position.y,
+      player.position.z,
+      player.yaw,
+      Math.round(duration * 1000),
+    );
     this.emitHudState(false);
   }
 
@@ -518,7 +567,7 @@ export class SkillManager {
   updateAccelerate(
     dt: number,
     driftHeld: boolean,
-    steer: number,
+    _steer: number,
     brake: number,
     player: SikeKarController,
     dedicatedAccelHeld = false,
@@ -532,11 +581,14 @@ export class SkillManager {
     }
 
     const prevActive = this.isAccelerating;
-    const wantsAccel = dedicatedAccelHeld || (driftHeld && Math.abs(steer) <= 0.12);
+    const wantsAccel = dedicatedAccelHeld || driftHeld;
+    if (!wantsAccel || this.gasLevel >= 0.15) {
+      this.gasDepleted = false;
+    }
     const canBoost =
       wantsAccel &&
+      !this.gasDepleted &&
       brake <= 0.05 &&
-      !player.isDrifting &&
       this.disabledRemaining <= 0 &&
       !player.wreckedLocked &&
       this.gasLevel > 0.001;
@@ -551,6 +603,7 @@ export class SkillManager {
       this.gasIdleRemaining = ACCELERATE_IDLE_DELAY_SEC;
       if (this.gasLevel <= 0.001) {
         this.gasLevel = 0;
+        this.gasDepleted = true;
         this.isAccelerating = false;
         this.bus.emit('popup', { text: 'GAS EMPTY! RECOVERING IN 5s', tone: 'danger' });
       }
@@ -676,12 +729,24 @@ export class SkillManager {
         while (this.cooldownRemaining <= 0 && this.charges < this.maxCharges) {
           const overflow = -this.cooldownRemaining;
           this.charges += 1;
-          const baseCd = this.defaultCooldownFor(this.skillId);
-          this.maxCooldown = baseCd;
-          if (this.charges < this.maxCharges) {
-            this.cooldownRemaining = Math.max(0, baseCd - overflow);
+          if (this.skillId === 'godlike_drifter') {
+            if (this.charges < this.maxCharges) {
+              const nextCd = this.apexCooldownQueue.shift() ?? 5.0;
+              this.maxCooldown = nextCd;
+              this.cooldownRemaining = Math.max(0, nextCd - overflow);
+            } else {
+              this.cooldownRemaining = 0;
+              this.maxCooldown = 0;
+              this.apexCooldownQueue.length = 0;
+            }
           } else {
-            this.cooldownRemaining = 0;
+            const baseCd = this.defaultCooldownFor(this.skillId);
+            this.maxCooldown = baseCd;
+            if (this.charges < this.maxCharges) {
+              this.cooldownRemaining = Math.max(0, baseCd - overflow);
+            } else {
+              this.cooldownRemaining = 0;
+            }
           }
         }
       }
@@ -763,8 +828,10 @@ export class SkillManager {
           if (this.activeRemaining > 0) {
             passiveStatusText = `APEX ${this.activeRemaining.toFixed(1)}s`;
             highlight = 'active_toggle';
+          } else if (this.charges <= 0 && this.cooldownRemaining > 0) {
+            passiveStatusText = `CD ${Math.ceil(this.cooldownRemaining)}s`;
           } else {
-            passiveStatusText = 'READY';
+            passiveStatusText = `×${this.charges} READY`;
           }
           break;
         }

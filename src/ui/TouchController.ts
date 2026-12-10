@@ -98,6 +98,9 @@ export class TouchController {
     this.bindButtonEvents();
     this.bindActionButtons();
 
+    this.layer.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
     window.addEventListener('blur', () => this.reset());
   }
 
@@ -124,21 +127,20 @@ export class TouchController {
             <div class="joy-action-cluster" id="joy-action-cluster">
               <div class="mobile-ability-row">
                 <button type="button" class="t-pad t-item-btn disabled" id="joy-item" aria-label="Use Road Item">
-                  <img class="t-item-img hidden" src="" alt="" />
+                  <img class="t-item-img hidden" src="" alt="" draggable="false" />
                   <span class="t-item-empty">NO ITEM</span>
                   <span class="t-item-tag"></span>
                 </button>
-                <button type="button" class="t-pad t-skill-btn" id="joy-skill" data-skill="boom" aria-label="Activate Skill">
+                <button type="button" class="t-pad t-skill-btn" id="joy-skill" data-skill="boom" data-kind="active" aria-label="Activate Skill">
                   <span class="t-skill-cd"></span>
-                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
-                  <span class="skill-kind-badge" data-kind="active">A</span>
+                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" draggable="false" />
                   <span class="t-skill-charges hidden"></span>
                   <span class="t-skill-recharge"></span>
                   <span class="t-skill-timer hidden"></span>
                 </button>
               </div>
               <button type="button" class="t-pad t-drift-main" id="joy-drift" aria-label="Drift">
-                <img class="t-drift-img" src="/assets/ui/drift.webp" alt="" />
+                <img class="t-drift-img" src="/assets/ui/drift.webp" alt="" draggable="false" />
                 <span class="t-drift-label">DRIFT</span>
               </button>
             </div>
@@ -158,14 +160,13 @@ export class TouchController {
             <div class="btn-steer-zone" id="btn-steer-zone">
               <div class="mobile-ability-row">
                 <button type="button" class="t-pad t-item-btn disabled" id="btn-item" aria-label="Use Road Item">
-                  <img class="t-item-img hidden" src="" alt="" />
+                  <img class="t-item-img hidden" src="" alt="" draggable="false" />
                   <span class="t-item-empty">NO ITEM</span>
                   <span class="t-item-tag"></span>
                 </button>
-                <button type="button" class="t-pad t-skill-btn" id="btn-skill" data-skill="boom" aria-label="Activate Skill">
+                <button type="button" class="t-pad t-skill-btn" id="btn-skill" data-skill="boom" data-kind="active" aria-label="Activate Skill">
                   <span class="t-skill-cd"></span>
-                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
-                  <span class="skill-kind-badge" data-kind="active">A</span>
+                  <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" draggable="false" />
                   <span class="t-skill-charges hidden"></span>
                   <span class="t-skill-recharge"></span>
                   <span class="t-skill-timer hidden"></span>
@@ -242,7 +243,7 @@ export class TouchController {
     }
 
     this.joyDriftBtn.classList.toggle('is-accel-drift', this.accelEquipped);
-    this.joyDriftLabel.textContent = this.accelEquipped ? 'ACCEL / DRIFT' : 'DRIFT';
+    this.joyDriftLabel.textContent = this.accelEquipped ? 'ACCEL + DRIFT' : 'DRIFT';
     this.syncAccelPadLayout();
 
     const isJammed = skill.disabledRemaining > 0;
@@ -254,9 +255,9 @@ export class TouchController {
         skill.targetingActive);
     const hasCharge = skill.charges > 0;
     const isZeroChargeCd =
-      !skill.isPassive && !hasCharge && skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
+      skill.maxCharges > 0 && !hasCharge && skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
     const isRechargingPartial =
-      !skill.isPassive &&
+      skill.maxCharges > 1 &&
       hasCharge &&
       skill.charges < skill.maxCharges &&
       skill.cooldownRemaining > 0;
@@ -264,6 +265,7 @@ export class TouchController {
 
     for (const btn of [this.joySkillBtn, this.btnSkillBtn]) {
       btn.dataset.skill = skill.skillId;
+      btn.dataset.kind = skill.kind;
       btn.setAttribute(
         'aria-label',
         skill.isPassive ? `${skill.name} Passive` : 'Activate Skill',
@@ -271,7 +273,6 @@ export class TouchController {
       const img = btn.querySelector<HTMLImageElement>('.t-skill-img')!;
       const timer = btn.querySelector<HTMLElement>('.t-skill-timer')!;
       const cd = btn.querySelector<HTMLElement>('.t-skill-cd')!;
-      const kindBadge = btn.querySelector<HTMLElement>('.skill-kind-badge')!;
       const chargesBadge = btn.querySelector<HTMLElement>('.t-skill-charges')!;
       const rechargeBar = btn.querySelector<HTMLElement>('.t-skill-recharge')!;
 
@@ -279,10 +280,7 @@ export class TouchController {
         img.src = skill.icon;
       }
 
-      kindBadge.dataset.kind = skill.kind;
-      kindBadge.textContent = skill.isPassive ? 'P' : 'A';
-
-      const showCharges = !skill.isPassive && skill.maxCharges > 1;
+      const showCharges = skill.maxCharges > 1;
       chargesBadge.classList.toggle('hidden', !showCharges);
       if (showCharges) {
         chargesBadge.textContent = String(skill.charges);
@@ -308,7 +306,10 @@ export class TouchController {
         timer.classList.add('is-passive-badge');
         timer.classList.toggle('is-live', skill.activeRemaining > 0 || skill.isAccelerating);
         timer.classList.toggle('is-alert', passiveAlert);
-        pct = 0;
+        pct =
+          isZeroChargeCd && skill.maxCooldown > 0
+            ? Math.min(1, skill.cooldownRemaining / skill.maxCooldown) * 100
+            : 0;
       } else if (skill.targetingActive) {
         timer.textContent = 'AIM';
         timer.classList.remove('hidden', 'is-jammed', 'is-passive-badge', 'is-alert');

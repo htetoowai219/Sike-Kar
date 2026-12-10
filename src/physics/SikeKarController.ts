@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  ApexDriftTier,
   EventBus,
   InputState,
   SIKE_KAR_RADIUS,
@@ -25,7 +26,7 @@ export interface SikeKarUpdateCallbacks {
   onLaphetYayCollected?: () => void;
   onJumpLand?: (pos: THREE.Vector3) => void;
   onBigDrift?: (tier: 0 | 1 | 2 | 3 | 4) => void;
-  onGodlikeDriftExit?: () => void;
+  onApexDriftExit?: (tier: ApexDriftTier) => void;
 }
 
 export class SikeKarController {
@@ -115,6 +116,12 @@ export class SikeKarController {
 
   reset(): void {
     this.resetAt(0, 38, 0);
+  }
+
+  respawnAt(x: number, z: number, yaw = 0): void {
+    const savedBestDrift = this.bestDriftScore;
+    this.resetAt(x, z, yaw);
+    this.bestDriftScore = savedBestDrift;
   }
 
   resetAt(x: number, z: number, yaw = 0): void {
@@ -975,8 +982,9 @@ export class SikeKarController {
         if (rank.tier >= 3) {
           callbacks.onBigDrift?.(rank.tier);
         }
-        if (rank.tier === 4 || this.driftRankTier === 4) {
-          callbacks.onGodlikeDriftExit?.();
+        const bestTier = Math.max(rank.tier, this.driftRankTier);
+        if (bestTier >= 2) {
+          callbacks.onApexDriftExit?.(Math.min(4, bestTier) as ApexDriftTier);
         }
       } else {
         this.bus.emit('popup', { text: `DRIFT +${scoreEarned}`, tone: 'gold' });

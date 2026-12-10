@@ -28,6 +28,7 @@ Out of scope for the current roadmap so phases stay focused:
 | 07 | Road Blocker & Hold-to-Accelerate Spells | Verified | [07-road-blocker-and-hold-to-accelerate-spells.md](plans/07-road-blocker-and-hold-to-accelerate-spells.md) |
 | 08 | Passive Abilities Roster & EMP Suppression | Verified | [08-passive-abilities-roster-and-emp-suppression.md](plans/08-passive-abilities-roster-and-emp-suppression.md) |
 | 09 | Visual & Game Juice Improvements | Verified | [09-visual-and-game-juice-improvements.md](plans/09-visual-and-game-juice-improvements.md) |
+| 10 | Map Zoom, Controls, Ability Tuning & Solo Difficulty | Verified | [10-map-zoom-controls-ability-tuning-and-solo-difficulty.md](plans/10-map-zoom-controls-ability-tuning-and-solo-difficulty.md) |
 
 ---
 
@@ -146,3 +147,16 @@ Upgrade road-item readability, spell feedback, network/performance telemetry, an
   - [x] Add boot-time `PingMonitor`, live Ping + toggleable FPS telemetry, corner `A`/`P` & charge badges, and Mobile Touch Accelerate controls
 - [x] Verify phase: `/check verify Visual & Game Juice Improvements`
 Plan: [09-visual-and-game-juice-improvements.md](plans/09-visual-and-game-juice-improvements.md) · Code: `src/types.ts`, `src/net/PingMonitor.ts`, `server/index.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/gameplay/ItemManager.ts`, `src/skills/SkillManager.ts`, `src/fx/EffectsManager.ts`, `src/entities/RemotePlayerManager.ts`, `src/ui/TouchController.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`
+
+### 10. Map Zoom, Controls, Ability Tuning & Solo Difficulty · Verified
+Upgrade map navigation, PC/mobile controls, spell balance, and Solo replayability: make the full map zoomable and pannable (removing the `"Yangon Street Grid"` header), add PC right-click drift, polish Road Blocker (auto-zoom near player on open, mobile instant-close fix, double-click/double-tap quick-place, PC `Space` confirm), replace corner `A`/`P` badges with distinct Active vs. Passive border colors, buff Apex Drifter to trigger across all three drift tiers (`3s / 5s / 8s` boost, `5s / 10s / 15s` cooldown, 2 charges), change Accelerate to **"Accelerate and Drift"** (active during drifts), suppress mobile long-press browser image menus on all hold buttons, relocate mobile Bell & Rear View buttons between the left controls and HP bar, and add three Solo difficulties (**Easy** 3 lives, **Normal** 2 lives, **Hard** 1 life no respawn) across Survival and Infinite modes with multiplayer-style respawn while lives remain.
+**Done when:** Opening the full map hides `"Yangon Street Grid"` and supports pinch/scroll-wheel zoom plus drag panning; PC players can drift with Right-Click as well as `Space`; Road Blocker opens zoomed near the player, stays open reliably on mobile, supports double-click/double-tap quick placement, and confirms with `Space` on PC without conflicting with drift; Active and Passive abilities are differentiated by border color instead of corner `A`/`P` badges; Apex Drifter holds 2 charges and activates on `Super Slide`, `Monster Drift`, and `God-Like Sike-Kar` with `3s / 5s / 8s` boosts and `5s / 10s / 15s` cooldowns; Accelerate stays active while drifting; holding any mobile touch button never opens browser image context menus and mobile Bell & Rear View buttons sit between the left controls and HP bar; and Solo Survival and Infinite modes support Easy (3 lives), Normal (2 lives), and Hard (1 life, no respawn) with multiplayer-style respawn on wreck/bust when lives remain.
+- [x] Architect plan: `/architect Map Zoom, Controls, Ability Tuning & Solo Difficulty`
+- [x] Build phase: `/develop Map Zoom, Controls, Ability Tuning & Solo Difficulty`
+  - [x] Extend shared types, protocol contracts & server `apex_drifter` tiered duration sync
+  - [x] Implement 2-charge tiered Apex Drifter (`3s/5s/8s`, `5s/10s/15s`) and "Accelerate and Drift"
+  - [x] Build zoomable/pannable Full Map (no header) & Road Blocker UX/mobile fixes + `Space` confirm
+  - [x] Add PC Right-Click drift, Active/Passive border colors, mobile menu suppression & Bell/Rear dock
+  - [x] Add Solo Easy/Normal/Hard lives HUD and multiplayer-style `3.0s` respawn loop
+- [x] Verify phase: `/check verify Map Zoom, Controls, Ability Tuning & Solo Difficulty`
+Plan: [10-map-zoom-controls-ability-tuning-and-solo-difficulty.md](plans/10-map-zoom-controls-ability-tuning-and-solo-difficulty.md) · Code: `src/types.ts`, `src/shared/protocol.ts`, `src/net/MultiplayerClient.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/physics/SikeKarController.ts`, `src/skills/SkillManager.ts`, `src/entities/PoliceManager.ts`, `src/gameplay/ObjectiveManager.ts`, `src/ui/TouchController.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`

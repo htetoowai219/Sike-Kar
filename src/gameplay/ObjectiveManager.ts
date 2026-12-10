@@ -264,6 +264,27 @@ export class ObjectiveManager {
     }
   }
 
+  dropSoloPassengerOnWreck(player: SikeKarController): void {
+    const dropped = this.hasPassenger;
+    this.hasPassenger = false;
+    this.canInteract = false;
+    this.interactAction = 'none';
+    this.dropoffGroup.visible = false;
+    this.overheadArrow.visible = false;
+    if (dropped) {
+      this.active = false;
+      this.pickupGroups[0].visible = false;
+      this.pickupGroups[1].visible = false;
+    }
+    player.setHasPassenger(false);
+    if (!this.multiplayerMode && !this.active && this.spawningEnabled) {
+      this.spawnCooldown = 1.0;
+    }
+    if (dropped) {
+      this.emitHud();
+    }
+  }
+
   setSpawningEnabled(enabled: boolean): void {
     if (this.spawningEnabled === enabled) return;
     this.spawningEnabled = enabled;
@@ -470,8 +491,19 @@ export class ObjectiveManager {
     _world: TownWorld,
     interactPressed: boolean,
     onDeliveredBonus: () => void,
+    respawning = false,
   ): void {
     this.elapsed += dt;
+
+    if (respawning) {
+      this.overheadArrow.visible = false;
+      if (this.canInteract || this.interactAction !== 'none') {
+        this.canInteract = false;
+        this.interactAction = 'none';
+        this.emitHud();
+      }
+      return;
+    }
 
     if (!this.active) {
       if (!this.spawningEnabled) return;
