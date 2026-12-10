@@ -6,6 +6,7 @@ import {
   SkillHudState,
   SkillId,
   forwardFromYaw,
+  isPassiveSkill,
 } from '../types';
 import { SikeKarController } from '../physics/SikeKarController';
 import { PoliceManager } from '../entities/PoliceManager';
@@ -13,6 +14,11 @@ import { TownWorld } from '../world/TownWorld';
 import { EffectsManager } from '../fx/EffectsManager';
 import { SoundEngine } from '../audio/SoundEngine';
 import type { MpSkillAction } from '../shared/protocol';
+import { ROAD_BLOCKER_DURATION_SEC, RoadBlockerSpanAxis } from '../shared/townGeometry';
+
+const ACCELERATE_DRAIN_SEC = 10.0;
+const ACCELERATE_IDLE_DELAY_SEC = 5.0;
+const ACCELERATE_RECHARGE_SEC = 20.0;
 
 interface TraceSample {
   x: number;
@@ -26,15 +32,30 @@ interface TraceSample {
 
 export class SkillManager {
   private skillId: SkillId = 'boom';
+  private charges = 1;
+  private maxCharges = 1;
   private cooldownRemaining = 0;
   private maxCooldown = 18;
   private activeRemaining = 0;
   private maxActive = 0;
+  private disabledRemaining = 0;
 
   private readonly traceHistory: TraceSample[] = [];
   private traceSampleAccum = 0;
   private tarDropAccum = 0;
   private lastEmitTime = 0;
+
+  private targetingActive = false;
+  private roadBlockerHooks: { onOpenTarget: () => void; onCloseTarget: () => void } | null = null;
+
+  private gasLevel = 1.0;
+  private gasIdleRemaining = 0;
+  private isAccelerating = false;
+
+  private roleModelWantedSec = 0;
+  private lastShield = 0;
+  private lastMaxShield = 0;
+  private lastUndamagedTimer = 0;
 
   private readonly traceAnchorMesh: THREE.Mesh;
   private readonly tmpFwd = new THREE.Vector3();
@@ -70,16 +91,55 @@ export class SkillManager {
     this.mpSkillHook = hook;
   }
 
+  setRoadBlockerHooks(
+    hooks: { onOpenTarget: () => void; onCloseTarget: () => void } | null,
+  ): void {
+    this.roadBlockerHooks = hooks;
+  }
+
   reset(skillId: SkillId): void {
+    this.cancelRoadBlockerTargeting();
     this.skillId = skillId;
-    this.cooldownRemaining = 0;
-    this.maxCooldown = this.defaultCooldownFor(skillId);
+    const meta = SKILLS_CATALOG[skillId];
+    const isPassive = isPassiveSkill(skillId);
+    const baseCd = this.defaultCooldownFor(skillId);
+    this.maxCharges = isPassive ? 0 : (meta.maxCharges ?? 1);
+    this.charges = isPassive ? 0 : 1;
+    this.maxCooldown = baseCd;
+    this.cooldownRemaining = !isPassive && this.charges < this.maxCharges ? baseCd : 0;
     this.activeRemaining = 0;
     this.maxActive = 0;
+    this.disabledRemaining = 0;
+    this.gasLevel = 1.0;
+    this.gasIdleRemaining = 0;
+    this.isAccelerating = false;
+    this.roleModelWantedSec = 0;
+    this.lastShield = 0;
+    this.lastMaxShield = skillId === 'guardian' ? 20 : 0;
+    this.lastUndamagedTimer = 0;
     this.traceHistory.length = 0;
     this.traceSampleAccum = 0;
     this.tarDropAccum = 0;
     this.traceAnchorMesh.visible = false;
+    this.emitHudState(false);
+  }
+
+  onRespawn(player: SikeKarController): void {
+    this.cancelRoadBlockerTargeting();
+    this.activeRemaining = 0;
+    this.maxActive = 0;
+    this.disabledRemaining = 0;
+    this.roleModelWantedSec = 0;
+    this.lastShield = 0;
+    this.lastMaxShield = this.skillId === 'guardian' ? 20 : 0;
+    this.lastUndamagedTimer = 0;
+    this.gasLevel = 1.0;
+    this.gasIdleRemaining = 0;
+    this.isAccelerating = false;
+    player.setAccelerateActive(false);
+    player.setPassiveSuppressed(false);
+    player.setApexDrifterActive(false);
+    player.resetGuardianState();
     this.emitHudState(false);
   }
 
@@ -95,6 +155,15 @@ export class SkillManager {
         return 18.0;
       case 'invisible':
         return 20.0;
+      case 'road_blocker':
+        return 25.0;
+      case 'accelerate':
+      case 'guardian':
+      case 'godlike_drifter':
+      case 'role_model':
+      case 'brute':
+      case 'flash':
+        return 0;
     }
   }
 
@@ -103,14 +172,23 @@ export class SkillManager {
   }
 
   cancelActiveOnWreck(player: SikeKarController): void {
+    this.cancelRoadBlockerTargeting();
     if (this.skillId === 'tar' && this.activeRemaining > 0) {
       this.finishTarActive();
       this.mpSkillHook?.('tar_stop', player.position.x, player.position.y, player.position.z, player.yaw);
     } else if (this.skillId === 'invisible' && this.activeRemaining > 0) {
       player.mesh.setStealthVisual(false);
     }
+    this.isAccelerating = false;
+    player.setAccelerateActive(false);
+    player.setPassiveSuppressed(false);
+    player.setApexDrifterActive(false);
     this.activeRemaining = 0;
     this.maxActive = 0;
+    this.disabledRemaining = 0;
+    this.roleModelWantedSec = 0;
+    this.lastShield = 0;
+    this.lastUndamagedTimer = 0;
     this.tarDropAccum = 0;
     this.traceHistory.length = 0;
     this.traceSampleAccum = 0;
@@ -118,13 +196,91 @@ export class SkillManager {
     this.emitHudState(false);
   }
 
+  /** Silences and interrupts any active spell or passive perk for `seconds` (e.g. rival EMP). */
+  disableFor(seconds: number, player: SikeKarController): void {
+    if (seconds <= 0) return;
+    this.cancelRoadBlockerTargeting();
+    this.isAccelerating = false;
+    player.setAccelerateActive(false);
+    player.setPassiveSuppressed(true);
+    player.setApexDrifterActive(false);
+    if (this.skillId === 'tar' && this.activeRemaining > 0) {
+      this.finishTarActive();
+      this.tarDropAccum = 0;
+      this.mpSkillHook?.('tar_stop', player.position.x, player.position.y, player.position.z, player.yaw);
+    } else if (this.skillId === 'invisible' && this.activeRemaining > 0) {
+      player.mesh.setStealthVisual(false);
+      this.activeRemaining = 0;
+      this.maxActive = 0;
+    } else if (this.activeRemaining > 0) {
+      if (this.skillId === 'boom') {
+        player.boostTimer = 0;
+        player.boostPower = 0;
+        player.invulnTimer = Math.min(player.invulnTimer, player.spawnProtectTimer);
+      }
+      this.activeRemaining = 0;
+      this.maxActive = 0;
+    }
+    this.disabledRemaining = Math.max(this.disabledRemaining, seconds);
+    this.emitHudState(false);
+  }
+
+  setRoleModelWantedSec(sec: number): void {
+    this.roleModelWantedSec = Math.max(0, sec);
+  }
+
+  onGodlikeDriftExit(player: SikeKarController, onCameraTrauma: (amount: number) => void): void {
+    if (this.skillId !== 'godlike_drifter' || this.disabledRemaining > 0 || player.wreckedLocked) {
+      return;
+    }
+    this.maxActive = 3.0;
+    this.activeRemaining = 3.0;
+    player.setApexDrifterActive(true);
+    this.sound.playBoost(true);
+    this.fx.spawnBoostBurst(player.position, true);
+    this.fx.spawnSkillVfx('godlike_drifter', player.position);
+    this.fx.spawnOverheadSkillIcon('godlike_drifter', () => player.position);
+    onCameraTrauma(0.32);
+    this.bus.emit('popup', { text: 'APEX DRIFTER! 3s IMMUNE + BOOST', tone: 'gold' });
+    this.mpSkillHook?.('apex_drifter', player.position.x, player.position.y, player.position.z, player.yaw);
+    this.emitHudState(false);
+  }
+
   reduceCooldownByFraction(fraction = 0.4): void {
-    if (this.cooldownRemaining <= 0) return;
-    const reduction = this.maxCooldown * fraction;
-    this.cooldownRemaining = Math.max(0, this.cooldownRemaining - reduction);
-    if (this.cooldownRemaining === 0) {
+    if (this.skillId === 'accelerate') {
+      if (this.gasLevel < 1 || this.gasIdleRemaining > 0) {
+        this.gasLevel = Math.min(1, this.gasLevel + fraction);
+        this.gasIdleRemaining = 0;
+        this.sound.playPickup();
+        this.emitHudState(false);
+      }
+      return;
+    }
+    if (isPassiveSkill(this.skillId)) return;
+    if (this.charges >= this.maxCharges || this.cooldownRemaining <= 0) return;
+
+    const baseCd = this.defaultCooldownFor(this.skillId);
+    const refCd = this.maxCooldown > 0 ? this.maxCooldown : baseCd;
+    let reduction = refCd * fraction;
+    let gainedCharge = false;
+
+    while (reduction > 0 && this.charges < this.maxCharges && this.cooldownRemaining > 0) {
+      if (reduction >= this.cooldownRemaining) {
+        reduction -= this.cooldownRemaining;
+        this.charges += 1;
+        gainedCharge = true;
+        this.maxCooldown = baseCd;
+        this.cooldownRemaining = this.charges < this.maxCharges ? baseCd : 0;
+      } else {
+        this.cooldownRemaining -= reduction;
+        reduction = 0;
+      }
+    }
+
+    if (gainedCharge || this.cooldownRemaining === 0) {
       this.sound.playPickup();
     }
+    this.emitHudState(false);
   }
 
   tryActivate(
@@ -134,6 +290,15 @@ export class SkillManager {
     nearestCopDist: number,
     onCameraTrauma: (amount: number) => void,
   ): void {
+    if (isPassiveSkill(this.skillId)) return;
+    if (this.disabledRemaining > 0) {
+      this.bus.emit('popup', {
+        text: `ABILITIES JAMMED (${this.disabledRemaining.toFixed(1)}s)`,
+        tone: 'danger',
+      });
+      return;
+    }
+
     const isBeingRammed = nearestCopDist < 6.0 || player.timeSincePoliceHit < 1.2;
 
     // Tar toggle deactivation while active
@@ -145,12 +310,20 @@ export class SkillManager {
       return;
     }
 
-    if (this.cooldownRemaining > 0 || this.activeRemaining > 0) return;
+    if (this.skillId === 'road_blocker' && this.targetingActive) {
+      this.cancelRoadBlockerTargeting();
+      return;
+    }
+
+    if (this.charges <= 0 || this.activeRemaining > 0) return;
 
     switch (this.skillId) {
       case 'boom': {
-        this.maxCooldown = 18.0;
-        this.cooldownRemaining = 18.0;
+        this.charges = Math.max(0, this.charges - 1);
+        if (this.cooldownRemaining <= 0) {
+          this.maxCooldown = 18.0;
+          this.cooldownRemaining = 18.0;
+        }
         this.maxActive = 2.0;
         this.activeRemaining = 2.0;
 
@@ -161,6 +334,8 @@ export class SkillManager {
 
         this.sound.playExplosionBoom();
         this.fx.spawnBoostBurst(player.position, true);
+        this.fx.spawnSkillVfx('boom', player.position);
+        this.fx.spawnOverheadSkillIcon('boom', () => player.position);
         onCameraTrauma(0.45);
         if (this.mpSkillHook) {
           this.mpSkillHook('boom', player.position.x, player.position.y, player.position.z, player.yaw);
@@ -175,22 +350,33 @@ export class SkillManager {
       }
 
       case 'jump': {
+        if (player.isAirborne) return;
+        this.charges = Math.max(0, this.charges - 1);
         this.maxActive = 0;
         this.activeRemaining = 0;
         player.launchJump(12.2, 12.5);
         this.sound.playJump();
         this.fx.spawnBoostBurst(player.position, false);
+        this.fx.spawnSkillVfx('jump', player.position);
+        this.fx.spawnOverheadSkillIcon('jump', () => player.position);
         this.mpSkillHook?.('jump', player.position.x, player.position.y, player.position.z, player.yaw);
 
         if (isBeingRammed) {
           police.bustedProgress = 0;
           this.bus.emit('bustedChanged', { progress: 0 });
-          this.maxCooldown = 18.0;
-          this.cooldownRemaining = 18.0;
-          this.bus.emit('popup', { text: 'ESCAPE JUMP! (2× CD)', tone: 'danger' });
+          if (this.cooldownRemaining <= 0) {
+            this.maxCooldown = 18.0;
+            this.cooldownRemaining = 18.0;
+          } else {
+            this.cooldownRemaining = Math.min(18.0, this.cooldownRemaining + 9.0);
+            this.maxCooldown = Math.max(this.maxCooldown, this.cooldownRemaining);
+          }
+          this.bus.emit('popup', { text: 'ESCAPE JUMP! (+9s CD)', tone: 'danger' });
         } else {
-          this.maxCooldown = 9.0;
-          this.cooldownRemaining = 9.0;
+          if (this.cooldownRemaining <= 0) {
+            this.maxCooldown = 9.0;
+            this.cooldownRemaining = 9.0;
+          }
           this.bus.emit('popup', { text: 'JUMP!', tone: 'gold' });
         }
         break;
@@ -198,8 +384,10 @@ export class SkillManager {
 
       case 'time_trace': {
         if (this.traceHistory.length === 0) return;
+        this.charges = 0;
         const target = this.traceHistory[0];
         this.fx.spawnImpactBurst(player.position, 14);
+        this.fx.spawnSkillVfx('time_trace', player.position);
 
         player.position.set(target.x, target.y, target.z);
         player.verticalVel = 0;
@@ -210,7 +398,7 @@ export class SkillManager {
         player.health = target.health;
         player.invulnTimer = 0.9;
         player.syncTransform();
-        this.bus.emit('healthChanged', { health: player.health, maxHealth: player.maxHealth });
+        player.emitHealthChanged();
 
         police.bustedProgress = 0;
         this.bus.emit('bustedChanged', { progress: 0 });
@@ -222,12 +410,15 @@ export class SkillManager {
         this.cooldownRemaining = 20.0;
         this.sound.playTimeWarp();
         this.fx.spawnBoostBurst(player.position, false);
+        this.fx.spawnSkillVfx('time_trace', player.position);
+        this.fx.spawnOverheadSkillIcon('time_trace', () => player.position);
         onCameraTrauma(0.28);
         this.bus.emit('popup', { text: 'TIME TRACE! REWOUND 3S', tone: 'heal' });
         break;
       }
 
       case 'tar': {
+        this.charges = 0;
         this.maxActive = 10.0;
         this.activeRemaining = 10.0;
         this.tarDropAccum = 0;
@@ -239,11 +430,14 @@ export class SkillManager {
         this.mpSkillHook?.('tar_start', player.position.x, player.position.y, player.position.z, player.yaw);
         this.mpSkillHook?.('tar_drop', dropX, player.position.y, dropZ, player.yaw);
         this.sound.playImpact(0.35);
+        this.fx.spawnSkillVfx('tar', player.position);
+        this.fx.spawnOverheadSkillIcon('tar', () => player.position);
         this.bus.emit('popup', { text: 'SPILLING TAR! PRESS AGAIN TO STOP', tone: 'gold' });
         break;
       }
 
       case 'invisible': {
+        this.charges = 0;
         this.maxCooldown = 20.0;
         this.cooldownRemaining = 20.0;
         this.maxActive = 5.5;
@@ -253,12 +447,128 @@ export class SkillManager {
         this.bus.emit('bustedChanged', { progress: 0 });
         this.mpSkillHook?.('invisible', player.position.x, player.position.y, player.position.z, player.yaw);
         this.sound.playStealth();
+        this.fx.spawnSkillVfx('invisible', player.position);
+        this.fx.spawnOverheadSkillIcon('invisible', () => player.position);
         this.bus.emit('popup', { text: 'INVISIBLE! POLICE LOST SIGHT', tone: 'heal' });
+        break;
+      }
+
+      case 'road_blocker': {
+        this.targetingActive = true;
+        this.roadBlockerHooks?.onOpenTarget();
+        break;
+      }
+
+      case 'accelerate':
+      case 'guardian':
+      case 'godlike_drifter':
+      case 'role_model':
+      case 'brute':
+      case 'flash': {
+        // Passive spells trigger automatically by driving state or condition
         break;
       }
     }
 
     this.emitHudState(isBeingRammed);
+  }
+
+  confirmRoadBlocker(
+    x: number,
+    z: number,
+    spanAxis: RoadBlockerSpanAxis,
+    world: TownWorld,
+    player: SikeKarController,
+    onCameraTrauma: (amount: number) => void,
+  ): boolean {
+    if (
+      this.skillId !== 'road_blocker' ||
+      !this.targetingActive ||
+      this.disabledRemaining > 0 ||
+      this.charges <= 0
+    ) {
+      this.cancelRoadBlockerTargeting();
+      return false;
+    }
+
+    this.targetingActive = false;
+    this.charges = Math.max(0, this.charges - 1);
+    if (this.cooldownRemaining <= 0) {
+      this.maxCooldown = 25.0;
+      this.cooldownRemaining = 25.0;
+    }
+    world.spawnRoadBlocker(x, z, spanAxis, ROAD_BLOCKER_DURATION_SEC);
+    this.mpSkillHook?.('road_blocker', x, 0, z, spanAxis === 'x' ? 0 : Math.PI * 0.5);
+    this.sound.playImpact(0.75);
+    this.fx.spawnSkillVfx('road_blocker', new THREE.Vector3(x, 0, z));
+    this.fx.spawnOverheadSkillIcon('road_blocker', () => player.position);
+    onCameraTrauma(0.22);
+    this.bus.emit('popup', { text: 'ROAD BLOCKER DEPLOYED! (5s)', tone: 'gold' });
+    this.emitHudState(false);
+    return true;
+  }
+
+  cancelRoadBlockerTargeting(): void {
+    if (!this.targetingActive) return;
+    this.targetingActive = false;
+    this.roadBlockerHooks?.onCloseTarget();
+    this.emitHudState(false);
+  }
+
+  updateAccelerate(
+    dt: number,
+    driftHeld: boolean,
+    steer: number,
+    brake: number,
+    player: SikeKarController,
+    dedicatedAccelHeld = false,
+  ): void {
+    if (this.skillId !== 'accelerate') {
+      if (this.isAccelerating) {
+        this.isAccelerating = false;
+      }
+      player.setAccelerateActive(false);
+      return;
+    }
+
+    const prevActive = this.isAccelerating;
+    const wantsAccel = dedicatedAccelHeld || (driftHeld && Math.abs(steer) <= 0.12);
+    const canBoost =
+      wantsAccel &&
+      brake <= 0.05 &&
+      !player.isDrifting &&
+      this.disabledRemaining <= 0 &&
+      !player.wreckedLocked &&
+      this.gasLevel > 0.001;
+
+    if (canBoost) {
+      if (!prevActive) {
+        this.sound.playBoost(false);
+        this.fx.spawnSkillVfx('accelerate', player.position);
+      }
+      this.isAccelerating = true;
+      this.gasLevel = Math.max(0, this.gasLevel - dt / ACCELERATE_DRAIN_SEC);
+      this.gasIdleRemaining = ACCELERATE_IDLE_DELAY_SEC;
+      if (this.gasLevel <= 0.001) {
+        this.gasLevel = 0;
+        this.isAccelerating = false;
+        this.bus.emit('popup', { text: 'GAS EMPTY! RECOVERING IN 5s', tone: 'danger' });
+      }
+    } else {
+      this.isAccelerating = false;
+      if (this.gasLevel < 1) {
+        if (this.gasIdleRemaining > 0) {
+          this.gasIdleRemaining = Math.max(0, this.gasIdleRemaining - dt);
+        } else {
+          this.gasLevel = Math.min(1, this.gasLevel + dt / ACCELERATE_RECHARGE_SEC);
+        }
+      }
+    }
+
+    player.setAccelerateActive(this.isAccelerating);
+    if (prevActive !== this.isAccelerating) {
+      this.emitHudState(false);
+    }
   }
 
   private finishTarActive(): void {
@@ -308,7 +618,14 @@ export class SkillManager {
   ): void {
     const isBeingRammed = nearestCopDist < 6.0 || player.timeSincePoliceHit < 1.2;
 
-    // 1. Active skill behaviors
+    if (this.disabledRemaining > 0) {
+      this.disabledRemaining = Math.max(0, this.disabledRemaining - dt);
+      if (this.disabledRemaining === 0) {
+        player.setPassiveSuppressed(false);
+      }
+    }
+
+    // 1. Active skill & timed passive behaviors
     if (this.activeRemaining > 0) {
       this.activeRemaining = Math.max(0, this.activeRemaining - dt);
 
@@ -334,13 +651,39 @@ export class SkillManager {
       } else if (this.skillId === 'invisible' && this.activeRemaining === 0) {
         player.mesh.setStealthVisual(false);
         this.bus.emit('popup', { text: 'VISIBLE — COPS ALERTED!', tone: 'danger' });
+      } else if (this.skillId === 'godlike_drifter' && this.activeRemaining === 0) {
+        player.setApexDrifterActive(false);
       }
     }
 
-    // 2. Cooldown tick (Tar waits until active spilling ends before cooling down)
+    if (this.skillId === 'guardian') {
+      const prevShield = player.guardianShield;
+      player.stepGuardianShield(dt);
+      if (prevShield < player.guardianMaxShield && player.guardianShield >= player.guardianMaxShield) {
+        this.fx.spawnSkillVfx('guardian', player.position);
+        this.fx.spawnOverheadSkillIcon('guardian', () => player.position);
+        this.sound.playPickup();
+      }
+    }
+    this.lastShield = player.guardianShield;
+    this.lastMaxShield = this.skillId === 'guardian' ? player.guardianMaxShield : 0;
+    this.lastUndamagedTimer = player.guardianUndamagedTimer;
+
+    // 2. Sequential charge cooldown tick (Tar waits until active spilling ends before cooling down)
     if (!(this.skillId === 'tar' && this.activeRemaining > 0)) {
-      if (this.cooldownRemaining > 0) {
-        this.cooldownRemaining = Math.max(0, this.cooldownRemaining - dt);
+      if (this.charges < this.maxCharges && this.cooldownRemaining > 0) {
+        this.cooldownRemaining -= dt;
+        while (this.cooldownRemaining <= 0 && this.charges < this.maxCharges) {
+          const overflow = -this.cooldownRemaining;
+          this.charges += 1;
+          const baseCd = this.defaultCooldownFor(this.skillId);
+          this.maxCooldown = baseCd;
+          if (this.charges < this.maxCharges) {
+            this.cooldownRemaining = Math.max(0, baseCd - overflow);
+          } else {
+            this.cooldownRemaining = 0;
+          }
+        }
       }
     }
 
@@ -362,7 +705,7 @@ export class SkillManager {
           this.traceHistory.shift();
         }
       }
-      if (this.cooldownRemaining <= 0 && this.traceHistory.length > 0) {
+      if (this.charges > 0 && this.traceHistory.length > 0) {
         const oldest = this.traceHistory[0];
         this.traceAnchorMesh.position.set(oldest.x, oldest.y + 0.05, oldest.z);
         this.traceAnchorMesh.visible = true;
@@ -383,34 +726,114 @@ export class SkillManager {
 
   getHudState(isBeingRammed: boolean): SkillHudState {
     const meta = SKILLS_CATALOG[this.skillId];
+    const isPassive = isPassiveSkill(this.skillId);
     let highlight: SkillHighlight = 'none';
-    let badgeText = 'READY [E]';
+    let passiveStatusText = '';
+    let passiveAlert = false;
 
-    if (this.skillId === 'tar' && this.activeRemaining > 0) {
+    if (isPassive) {
+      switch (this.skillId) {
+        case 'accelerate': {
+          if (this.isAccelerating) {
+            passiveStatusText = 'NITRO';
+            highlight = 'active_toggle';
+          } else if (this.gasLevel <= 0.005) {
+            passiveStatusText = 'EMPTY';
+            passiveAlert = true;
+          } else if (this.gasLevel < 0.995) {
+            passiveStatusText = `${Math.round(this.gasLevel * 100)}%`;
+          } else {
+            passiveStatusText = 'NITRO';
+          }
+          break;
+        }
+        case 'guardian': {
+          if (this.lastShield >= 20) {
+            passiveStatusText = 'MAX 20';
+          } else if (this.lastShield > 0) {
+            passiveStatusText = `SHD ${Math.floor(this.lastShield)}`;
+          } else if (this.lastUndamagedTimer < 7.0) {
+            passiveStatusText = `WAIT ${Math.ceil(7.0 - this.lastUndamagedTimer)}s`;
+          } else {
+            passiveStatusText = 'SHD 0';
+          }
+          break;
+        }
+        case 'godlike_drifter': {
+          if (this.activeRemaining > 0) {
+            passiveStatusText = `APEX ${this.activeRemaining.toFixed(1)}s`;
+            highlight = 'active_toggle';
+          } else {
+            passiveStatusText = 'READY';
+          }
+          break;
+        }
+        case 'role_model': {
+          if (this.roleModelWantedSec > 0.05) {
+            passiveStatusText = `WANTED ${Math.ceil(this.roleModelWantedSec)}s`;
+            passiveAlert = true;
+          } else {
+            passiveStatusText = 'SAFE';
+          }
+          break;
+        }
+        case 'brute':
+          passiveStatusText = 'HEAVY';
+          break;
+        case 'flash':
+          passiveStatusText = 'BLITZ';
+          break;
+      }
+    }
+
+    let badgeText = isPassive ? passiveStatusText : 'READY [E]';
+
+    if (this.disabledRemaining > 0) {
+      badgeText = `JAM ${this.disabledRemaining.toFixed(1)}s`;
+      highlight = 'none';
+    } else if (isPassive) {
+      badgeText = passiveStatusText;
+    } else if (this.targetingActive) {
+      highlight = 'active_toggle';
+      badgeText = 'AIM MAP';
+    } else if (this.skillId === 'tar' && this.activeRemaining > 0) {
       highlight = 'active_toggle';
       badgeText = `STOP (${this.activeRemaining.toFixed(1)}s)`;
     } else if (this.activeRemaining > 0) {
       badgeText = `${this.activeRemaining.toFixed(1)}s`;
-    } else if (this.cooldownRemaining > 0) {
+    } else if (this.charges <= 0 && this.cooldownRemaining > 0) {
       badgeText = `${Math.ceil(this.cooldownRemaining)}s`;
     } else if (isBeingRammed && this.skillId === 'boom') {
       highlight = 'rammed_boost';
       badgeText = 'SHOCKWAVE!';
     } else if (isBeingRammed && this.skillId === 'jump') {
       highlight = 'rammed_penalty';
-      badgeText = 'ESCAPE · 2× CD!';
+      badgeText = 'ESCAPE · +9s CD!';
     }
 
     return {
       skillId: this.skillId,
+      kind: meta.kind,
       icon: meta.icon,
       name: meta.name,
+      charges: this.charges,
+      maxCharges: this.maxCharges,
       cooldownRemaining: this.cooldownRemaining,
       maxCooldown: this.maxCooldown,
       activeRemaining: this.activeRemaining,
       maxActive: this.maxActive,
+      disabledRemaining: this.disabledRemaining,
       highlight,
       badgeText,
+      gasLevel: this.gasLevel,
+      gasIdleRemaining: this.gasIdleRemaining,
+      isAccelerating: this.isAccelerating,
+      targetingActive: this.targetingActive,
+      isPassive,
+      passiveStatusText,
+      passiveAlert,
+      shield: this.lastShield,
+      maxShield: this.lastMaxShield,
     };
   }
 

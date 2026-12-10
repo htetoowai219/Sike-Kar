@@ -1,6 +1,18 @@
 export type FareTarget = 3 | 5 | 7 | 10;
-export type MpSkillId = 'boom' | 'jump' | 'time_trace' | 'tar' | 'invisible';
-export type MpItemId = 'spikes' | 'barrel' | 'jammer' | 'firecrackers';
+export type MpSkillId =
+  | 'boom'
+  | 'jump'
+  | 'time_trace'
+  | 'tar'
+  | 'invisible'
+  | 'road_blocker'
+  | 'accelerate'
+  | 'guardian'
+  | 'godlike_drifter'
+  | 'role_model'
+  | 'brute'
+  | 'flash';
+export type MpItemId = 'spikes' | 'barrel' | 'jammer' | 'rocket';
 export type WreckReason = 'wrecked' | 'out_of_bounds' | 'busted';
 export type MatchEndReason = 'target_reached' | 'opponents_left';
 
@@ -13,20 +25,27 @@ export const MP_SKILL_IDS: readonly MpSkillId[] = [
   'time_trace',
   'tar',
   'invisible',
+  'road_blocker',
+  'accelerate',
+  'guardian',
+  'godlike_drifter',
+  'role_model',
+  'brute',
+  'flash',
 ] as const;
 
 export const MP_ITEM_IDS: readonly MpItemId[] = [
   'spikes',
   'barrel',
   'jammer',
-  'firecrackers',
+  'rocket',
 ] as const;
 
 export const MP_ITEMS_MAX_AMMO: Record<MpItemId, number> = {
   spikes: 2,
   barrel: 3,
   jammer: 1,
-  firecrackers: 1,
+  rocket: 1,
 };
 
 export const MAX_ROOM_PLAYERS = 4;
@@ -57,7 +76,9 @@ export type MpSkillAction =
   | 'tar_start'
   | 'tar_drop'
   | 'tar_stop'
-  | 'invisible';
+  | 'invisible'
+  | 'road_blocker'
+  | 'apex_drifter';
 
 export type HitSourceKind =
   | 'ram'
@@ -65,7 +86,6 @@ export type HitSourceKind =
   | 'spikes'
   | 'barrel'
   | 'jammer'
-  | 'firecrackers'
   | 'boom';
 
 export type PoliceEventKind = 'dispatched' | 'heat_up' | 'cop_juked' | 'cop_wrecked';
@@ -78,6 +98,8 @@ export const MP_SKILL_ACTIONS: readonly MpSkillAction[] = [
   'tar_drop',
   'tar_stop',
   'invisible',
+  'road_blocker',
+  'apex_drifter',
 ] as const;
 
 export interface FareLandmark {
@@ -224,6 +246,7 @@ export interface PlayerRaceState {
   respawning: boolean;
   respawnMsLeft: number;
   bustedProgress: number;
+  roleModelWantedSec?: number;
 }
 
 export interface PoliceUnitSnapshot {
@@ -427,6 +450,14 @@ export type ServerMessage =
       z: number;
     }
   | {
+      type: 'road_blocker_spawned';
+      ownerId: string;
+      x: number;
+      z: number;
+      spanAxis: 'x' | 'z';
+      durationSec: number;
+    }
+  | {
       type: 'player_hit';
       targetId: string;
       attackerId: string | null;
@@ -436,6 +467,7 @@ export type ServerMessage =
       impulseZ: number;
       stunSec: number;
       slowSec: number;
+      disableSkillSec?: number;
       label: string;
     }
   | {
@@ -561,8 +593,8 @@ export function pickConsistentDropoffIndex(
 
 export function rollMpItemId(randomFn: () => number = Math.random): MpItemId {
   const r = randomFn();
-  if (r < 0.1) return 'firecrackers';
-  if (r < 0.36) return 'jammer';
-  if (r < 0.68) return 'spikes';
+  if (r < 0.14) return 'rocket';
+  if (r < 0.4) return 'jammer';
+  if (r < 0.7) return 'spikes';
   return 'barrel';
 }

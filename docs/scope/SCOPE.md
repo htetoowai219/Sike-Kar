@@ -10,7 +10,7 @@ Adds a 2–4 player hosted-server multiplayer race mode to the existing Sike-Kar
 ## Non-Goals & Deferred
 Out of scope for the current roadmap so phases stay focused:
 - **Last-One-Standing Elimination Rule:** Explicitly dropped; wrecked or busted players respawn and only the first player to reach the fare target wins.
-- **New Dual-Target Tools & Items:** Saved for later (`Nice-to-Haves / Later` in `docs/scope/idea.md`); MVP sabotages rivals using collisions, police luring, and existing road items/skills.
+- **Dual-Slot Spell Loadouts (1 Active + 1 Passive):** Deferred/out of scope; each player picks either 1 Active Spell or 1 Passive Ability in a shared Spell slot to prevent overpowered stacking and keep mobile HUD clean.
 - **Public Server Browser, Matchmaking & Accounts:** Deferred; MVP uses room codes or invite links with per-match display name/color and no persistent accounts or stats.
 - **In-Match Chat & Competitive Anti-Cheat Hardening:** Out of scope for Prototype/MVP.
 
@@ -24,6 +24,10 @@ Out of scope for the current roadmap so phases stay focused:
 | 03 | Shared Fares, Respawn Loop & Match Win | Verified | [03-shared-fares-respawn-loop-and-match-win.md](plans/03-shared-fares-respawn-loop-and-match-win.md) |
 | 04 | Synced Police & PvP Sabotage | Verified | [04-synced-police-and-pvp-sabotage.md](plans/04-synced-police-and-pvp-sabotage.md) |
 | 05 | True Opponent Invisibility & Mobile Landscape Prompt | Verified | [05-true-opponent-invisibility-and-mobile-landscape-prompt.md](plans/05-true-opponent-invisibility-and-mobile-landscape-prompt.md) |
+| 06 | Bottom-Center HUD, Full Map & Item Rework | Verified | [06-bottom-center-hud-full-map-and-item-rework.md](plans/06-bottom-center-hud-full-map-and-item-rework.md) |
+| 07 | Road Blocker & Hold-to-Accelerate Spells | Verified | [07-road-blocker-and-hold-to-accelerate-spells.md](plans/07-road-blocker-and-hold-to-accelerate-spells.md) |
+| 08 | Passive Abilities Roster & EMP Suppression | Verified | [08-passive-abilities-roster-and-emp-suppression.md](plans/08-passive-abilities-roster-and-emp-suppression.md) |
+| 09 | Visual & Game Juice Improvements | Verified | [09-visual-and-game-juice-improvements.md](plans/09-visual-and-game-juice-improvements.md) |
 
 ---
 
@@ -90,3 +94,55 @@ Ensure players using the Invisibility skill are completely hidden from rival cli
   - [x] Wire orientation/fullscreen listeners, one-tap lock helper, and Solo portrait auto-pause across `UIManager` & `main.ts`
 - [x] Verify phase: `/check verify True Opponent Invisibility & Mobile Landscape Prompt`
 Plan: [05-true-opponent-invisibility-and-mobile-landscape-prompt.md](plans/05-true-opponent-invisibility-and-mobile-landscape-prompt.md) · Code: `src/entities/RemotePlayerManager.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`
+
+### 06. Bottom-Center HUD, Full Map & Item Rework · Verified
+Relocate the HP bar to bottom-center, polish mobile HUD spacing (extra edge padding for skill buttons and `"F to pickup"` / interact prompt positioned above skills), add a live full-map overlay (`M` on PC, tap minimap on mobile, click anywhere to close), and rework items across Solo and Multiplayer: remove Firecrackers completely, fix Barrel release/rolling physics with road bumps and hops, rebalance EMP (`jammer`) to stun police only while disabling rival active spells for 3s, and add the new Rocket booster item (`1.5×` speed for 5s without braking/stopping).
+**Done when:** The HP bar sits bottom-center cleanly on PC and mobile; mobile skill buttons have extra screen-edge breathing room and the pickup/interact prompt appears above the skills; `M` or tapping the minimap opens the live whole-town map and clicking anywhere closes it; Firecrackers are completely removed; Barrels release horizontally and roll/hop down roads; EMP stuns police cars only and disables rival active spells for 3s in MP; and Rocket boosts speed by `1.5×` for 5s while preventing stopping.
+- [x] Architect plan: `/architect Bottom-Center HUD, Full Map & Item Rework`
+- [x] Build phase: `/develop Bottom-Center HUD, Full Map & Item Rework`
+  - [x] Replace Firecrackers with Rocket and add EMP `disableSkillSec` in shared types & protocol
+  - [x] Relocate HP bar to bottom-center, add mobile skill edge padding, and move interact prompt above skills
+  - [x] Build live full-town map overlay (`M` / minimap tap / click to close) and rebind mute to `N`
+  - [x] Delete Firecrackers and fix horizontal rolling/bouncing Barrel physics on client & server
+  - [x] Wire EMP `3s` rival ability lockout and `5s` unstoppable `1.5×` Rocket across Solo & MP
+- [x] Verify phase: `/check verify Bottom-Center HUD, Full Map & Item Rework`
+Plan: [06-bottom-center-hud-full-map-and-item-rework.md](plans/06-bottom-center-hud-full-map-and-item-rework.md) · Code: `src/types.ts`, `src/shared/protocol.ts`, `src/ui/UIManager.ts`, `src/ui/TouchController.ts`, `src/style.css`, `src/gameplay/ItemManager.ts`, `src/physics/SikeKarController.ts`, `src/skills/SkillManager.ts`, `src/audio/SoundEngine.ts`, `src/main.ts`, `server/policeSim.ts`, `public/assets/`
+
+### 07. Road Blocker & Hold-to-Accelerate Spells · Verified
+Add two new Active Spells to the Solo and Multiplayer Spell roster: **Road Blocker** (long cooldown; casting opens the Full Map so clicking any road segment spawns a synced 5s barrier that cannot be jumped over) and **Accelerate** (press-and-hold button like Drift for `1.5×` speed, rendering a gas bar beneath the bottom-center HP bar only for Accelerate users—10s full drain, 5s idle delay before recovery, 20s full recharge).
+**Done when:** Activating Road Blocker opens the full map in target mode and clicking a road segment places a visible 5s barrier neither players nor police can jump over (synced across clients in MP); holding Accelerate boosts speed `1.5×` while draining gas over 10s, recovers at half speed after 5s idle, and displays the gas bar beneath the HP bar only when Accelerate is equipped.
+- [x] Architect plan: `/architect Road Blocker & Hold-to-Accelerate Spells`
+- [x] Build phase: `/develop Road Blocker & Hold-to-Accelerate Spells`
+  - [x] Add `road_blocker` & `accelerate` types/protocol and shared `snapWorldPointToRoadBlocker` geometry
+  - [x] Implement jump-proof `5s` 3D Road Blockers in `TownWorld` and synced `server/policeSim.ts` / `roomManager.ts`
+  - [x] Build Full Map select-and-confirm Target Mode (`25s` CD) and radar/full-map barrier overlays
+  - [x] Wire Hold-to-Accelerate (`1.5×`, `2.25×` with Rocket + collision substepping), gas state machine (`10s`/`5s`/`20s`), and conditional `#hud-gas-meter`
+  - [x] Polish 7-skill responsive grid layouts in Setup, MP Lobby, and Street Manual Guide
+- [x] Verify phase: `/check verify Road Blocker & Hold-to-Accelerate Spells`
+Plan: [07-road-blocker-and-hold-to-accelerate-spells.md](plans/07-road-blocker-and-hold-to-accelerate-spells.md) · Code: `src/types.ts`, `src/shared/townGeometry.ts`, `src/shared/protocol.ts`, `src/world/TownWorld.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/net/MultiplayerClient.ts`, `src/skills/SkillManager.ts`, `src/physics/SikeKarController.ts`, `src/ui/TouchController.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`
+
+### 08. Passive Abilities Roster & EMP Suppression · Verified
+Extend the shared Spell slot (1 Active OR 1 Passive per player in Solo Setup and MP Lobby) to support Passive Abilities—non-clickable condition-triggered spells whose effects are also suppressed for 3s when hit by EMP in Multiplayer—and implement all five passives: **The Guardian** (*Iron Ward*: 7s undamaged grants `+1` shield/s up to `20` absorbing damage before HP), **God-Like Drifter** (*Apex Drifter*: exiting `GODLIKE SIKE-KAR!!` drift grants a speed burst, `3s` damage immunity, and bonus PvP crash damage), **The Role Model** *(MP Exclusive)* (ignored by police unless hitting/damaging a police car or wrecking a rival within police radius, resetting after 10s out of police sight), **The Brute** (*Heavy Rig*: `0.75×` speed, `2×` PvP crash damage multiplied after speed calculation, `150` HP, `50%` Lat Phat Yay effect), and **The Flash** (*Blitz Pedal*: `1.25×` speed, `1.5×` damage taken from all sources, spike-trap immunity, `50%` reduced tar slow).
+**Done when:** Players can choose any of the 5 Passives instead of an Active Spell (with Role Model restricted to Multiplayer), each passive triggers its exact mechanics in Solo and synced MP matches, and EMP disables both active and passive rival spells for 3s.
+- [x] Architect plan: `/architect Passive Abilities Roster & EMP Suppression`
+- [x] Build phase: `/develop Passive Abilities Roster & EMP Suppression`
+  - [x] Extend shared `SkillId` / `MpSkillId` types, `'apex_drifter'` action, and `roleModelWantedSec` protocol contracts
+  - [x] Implement Guardian shield, Apex Drifter buff, Brute & Flash stat modifiers, non-clickable passive slot, and EMP suppression in `SikeKarController` & `SkillManager`
+  - [x] Implement authoritative server Role Model police-ignore/Wanted, Brute `2×` ram, Apex Drifter immunity, Flash spike immunity, and EMP suppression in `server/policeSim.ts` & `roomManager.ts`
+  - [x] Wire Solo `role_model` fallback, drift-exit triggers, and MP `raceState` passive sync in `src/main.ts`
+  - [x] Build two-section Active/Passive pickers, `.is-passive` HUD/touch slots, and Guardian inline `.hp-meter` shield bar in `UIManager`, `TouchController`, and `style.css`
+- [x] Verify phase: `/check verify Passive Abilities Roster & EMP Suppression`
+Plan: [08-passive-abilities-roster-and-emp-suppression.md](plans/08-passive-abilities-roster-and-emp-suppression.md) · Code: `src/types.ts`, `src/shared/protocol.ts`, `src/physics/SikeKarController.ts`, `src/skills/SkillManager.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/main.ts`, `src/ui/UIManager.ts`, `src/ui/TouchController.ts`, `src/style.css`
+
+### 09. Visual & Game Juice Improvements · Verified
+Upgrade road-item readability, spell feedback, network/performance telemetry, and Accelerate ergonomics across Solo and Multiplayer: replace collectable crystals with double-sided spinning icon coins, add a sequential spell-charge system (`Road Blocker` max 3, `Jump` max 2, `Boom` max 2) with corner charge counts and Active/Passive corner badges, rework **Accelerate** from an Active spell into a Passive ability that turns the Drift button into **"Accelerate or Drift"** (holding while moving straight forward boosts speed and drains gas; steering left/right while holding drifts without draining gas), ping `/healthz` in the background on game entry with live Ping + toggleable FPS readouts, and add skill-activation VFX with an overhead skill icon above the casting player.
+**Done when:** Road item pickups render as slowly spinning coins showing the item's icon on both faces instead of octahedron crystals; `Road Blocker` (3), `Jump` (2), and `Boom` (2) hold sequential charges with a corner charge count and an Active/Passive corner badge on spell icons; Accelerate lives in the Passive roster (non-clickable slot with Passive badge) and turns the Drift control into "Accelerate or Drift" so holding it straight forward accelerates while consuming gas and steering left/right drifts without consuming gas; entering the game pings `/healthz` in the background with a live ping indicator on both the Multiplayer screen (before creating/joining) and in-match plus a Settings-toggleable FPS readout; and activating skills plays distinct VFX and pops the skill's icon above the casting Sike-Kar (synced in Multiplayer without leaking stealthed opponents).
+- [x] Architect plan: `/architect Visual & Game Juice Improvements`
+- [x] Build phase: `/develop Visual & Game Juice Improvements`
+  - [x] Update shared types and server `/healthz` headers, charge anti-spam floors, and stealth guards
+  - [x] Implement sequential spell charges (`1` start, sequential recharge) and Passive Accelerate ("Accelerate or Drift")
+  - [x] Replace road item crystals with cached double-sided spinning icon coins
+  - [x] Build per-skill 3D VFX and depth-tested overhead skill icon sprites with MP stealth filtering
+  - [x] Add boot-time `PingMonitor`, live Ping + toggleable FPS telemetry, corner `A`/`P` & charge badges, and Mobile Touch Accelerate controls
+- [x] Verify phase: `/check verify Visual & Game Juice Improvements`
+Plan: [09-visual-and-game-juice-improvements.md](plans/09-visual-and-game-juice-improvements.md) · Code: `src/types.ts`, `src/net/PingMonitor.ts`, `server/index.ts`, `server/policeSim.ts`, `server/roomManager.ts`, `src/gameplay/ItemManager.ts`, `src/skills/SkillManager.ts`, `src/fx/EffectsManager.ts`, `src/entities/RemotePlayerManager.ts`, `src/ui/TouchController.ts`, `src/ui/UIManager.ts`, `src/style.css`, `src/main.ts`

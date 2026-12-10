@@ -16,6 +16,7 @@ import {
   SkillId,
   SurvivalDurationSec,
   WORLD_HALF_SIZE,
+  isMpOnlySkill,
   requiredFaresForDuration,
 } from './types';
 import { SoundEngine } from './audio/SoundEngine';
@@ -30,6 +31,7 @@ import { SkillManager } from './skills/SkillManager';
 import { ObjectiveManager } from './gameplay/ObjectiveManager';
 import { ItemManager } from './gameplay/ItemManager';
 import { MultiplayerClient } from './net/MultiplayerClient';
+import { PingMonitor } from './net/PingMonitor';
 import {
   MP_DRIFT_SCORE_REPORT_MAX,
   MP_RESPAWN_COOLDOWN_MS,
@@ -80,6 +82,7 @@ function loadSavedSettings(): GameSettings {
   const defaults: GameSettings = {
     muted: false,
     reduceShake: false,
+    showFps: false,
     platformMode: detectDefaultPlatform(),
     mobileControlScheme: 'joystick',
     selectedMode: 'survival',
@@ -103,6 +106,7 @@ function loadSavedSettings(): GameSettings {
     return {
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : defaults.muted,
       reduceShake: typeof parsed.reduceShake === 'boolean' ? parsed.reduceShake : defaults.reduceShake,
+      showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : defaults.showFps,
       platformMode:
         parsed.platformMode === 'pc' || parsed.platformMode === 'mobile'
           ? parsed.platformMode
@@ -146,6 +150,7 @@ class SikeKarGame {
   private readonly items: ItemManager;
   private readonly remotePlayers = new RemotePlayerManager();
   private readonly mp = new MultiplayerClient();
+  private readonly pingMonitor = new PingMonitor();
   private readonly ui: UIManager;
 
   private state: GameState = 'landing';
@@ -167,6 +172,7 @@ class SikeKarGame {
   private mpBustedProgress = 0;
   private mpPendingScoreDelta = 0;
   private lastScoreReportSentMs = 0;
+  private readonly prevRoleModelWanted = new Map<string, boolean>();
 
   private score = 0;
   private survivalTime = 0;
@@ -204,6 +210,7 @@ class SikeKarGame {
   private lastTimestamp = performance.now();
   private elapsedTime = 0;
   private fps = 60;
+  private fpsUiAccum = 0;
 
   constructor() {
     const appEl = document.getElementById('app')!;
@@ -236,6 +243,14 @@ class SikeKarGame {
     this.player = new SikeKarController(this.sikeKarMesh, this.bus, this.sound);
     this.police = new PoliceManager(this.scene, this.world, this.bus, this.fx, this.sound);
     this.skills = new SkillManager(this.scene, this.bus, this.sound, this.fx);
+    this.skills.setRoadBlockerHooks({
+      onOpenTarget: () => this.ui.openFullMapForRoadBlocker(),
+      onCloseTarget: () => {
+        if (this.ui.isRoadBlockerTargetMode()) {
+          this.ui.closeFullMap();
+        }
+      },
+    });
     this.objectives = new ObjectiveManager(this.scene, this.bus, this.sound);
     this.items = new ItemManager(this.scene, this.bus, this.fx, this.sound);
 
@@ -281,6 +296,7 @@ class SikeKarGame {
       onPauseGame: () => this.pauseGame(),
       onToggleMute: () => this.toggleMute(),
       onToggleReduceShake: () => this.toggleReduceShake(),
+      onToggleShowFps: () => this.toggleShowFps(),
       onSetPlatformMode: (mode) => this.setPlatformMode(mode),
       onSetMobileControlScheme: (scheme) => this.setMobileControlScheme(scheme),
       onSetGameMode: (mode) => this.setGameMode(mode),
@@ -288,6 +304,14 @@ class SikeKarGame {
       onSetSkill: (skill) => this.setSkill(skill),
       onActivateSkill: () => {
         if (this.state === 'playing') this.skillQueued = true;
+      },
+      onConfirmRoadBlocker: (x, z, spanAxis) => {
+        this.skills.confirmRoadBlocker(x, z, spanAxis, this.world, this.player, (trauma) =>
+          this.chaseCam.addTrauma(trauma),
+        );
+      },
+      onCancelRoadBlocker: () => {
+        this.skills.cancelRoadBlockerTargeting();
       },
       onUseItem: () => {
         if (this.state === 'playing') this.itemQueued = true;
@@ -369,6 +393,8 @@ class SikeKarGame {
 
     this.bindInputListeners();
     this.bus.emit('settingsChanged', this.settings);
+    this.pingMonitor.subscribe((snap) => this.ui.updatePing(snap));
+    this.pingMonitor.start();
     this.ui.setGameState('landing');
 
     const inviteRoomCode = normalizeRoomCode(
@@ -405,6 +431,7 @@ class SikeKarGame {
       mpDispatchSecLeft: Number((this.mpDispatchMsLeft / 1000).toFixed(2)),
       mpCopsCount: this.mpCopsSnapshot.length,
       tarPuddles: this.world.tarPuddles.length,
+      roadBlockers: this.world.getActiveRoadBlockers().length,
       landmarksCount: this.world.landmarks.length,
       fare: { ...this.latestFareHud, quotaMet: this.objectives.isQuotaMet() },
       equippedItem: { ...this.latestItemHud },
@@ -430,7 +457,12 @@ class SikeKarGame {
         driftCharge: Number(this.player.driftCharge.toFixed(1)),
         driftCombo: this.player.driftCombo,
         boostTimer: Number(this.player.boostTimer.toFixed(2)),
+        accelerateActive: this.player.accelerateActive,
+        apexDrifterActive: this.player.apexDrifterActive,
+        passiveSuppressed: this.player.passiveSuppressed,
         health: Number(this.player.health.toFixed(1)),
+        maxHealth: this.player.maxHealth,
+        guardianShield: Number(this.player.guardianShield.toFixed(1)),
         tarExposure: Number(this.player.tarExposure.toFixed(2)),
       },
     });
@@ -478,22 +510,54 @@ class SikeKarGame {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
+      if (
+        this.state === 'playing' &&
+        (e.code === 'Space' ||
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight')
+      ) {
+        e.preventDefault();
+      }
       this.sound.unlock();
       if (e.repeat) return;
 
       const code = e.code;
       this.keys.add(code);
 
-      if (code === 'Escape' || code === 'KeyP') {
+      if (code === 'Escape') {
+        if (this.ui.isFullMapOpen()) {
+          if (this.ui.isRoadBlockerTargetMode()) {
+            this.ui.cancelRoadBlockerTargetMode();
+          } else {
+            this.ui.closeFullMap();
+          }
+          return;
+        }
         if (this.state === 'playing') {
           this.pauseGame();
         } else if (this.state === 'paused' && !this.ui.isMobileGateOpen()) {
           this.resumeGame();
         }
-      } else if (code === 'KeyM') {
+      } else if (code === 'Enter') {
+        if (this.state === 'playing' && this.ui.isRoadBlockerTargetMode()) {
+          e.preventDefault();
+          this.ui.confirmPendingRoadBlocker();
+          return;
+        }
+      } else if (code === 'KeyP') {
+        if (this.state === 'playing') {
+          this.pauseGame();
+        } else if (this.state === 'paused' && !this.ui.isMobileGateOpen()) {
+          this.resumeGame();
+        }
+      } else if (code === 'KeyN') {
         this.toggleMute();
       } else if (this.ui.isMobileGateOpen()) {
         return;
+      } else if (code === 'KeyM' && this.state === 'playing') {
+        this.ui.toggleFullMap();
       } else if (code === 'KeyB' && this.state === 'playing') {
         this.bellQueued = true;
       } else if (code === 'KeyE' && this.state === 'playing') {
@@ -511,12 +575,26 @@ class SikeKarGame {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.ui.clearTransientHolds();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.keys.clear();
+        this.ui.clearTransientHolds();
+      }
     });
   }
 
   private openScreen(screen: 'setup' | 'guide' | 'settings' | 'mp_entry' | 'mp_lobby'): void {
     this.state = screen;
     this.ui.setGameState(screen);
+  }
+
+  private isMpMatchActive(): boolean {
+    return (
+      this.sessionMode === 'multiplayer' &&
+      (this.state === 'playing' || this.state === 'paused' || this.state === 'settings')
+    );
   }
 
   private bindMultiplayerHandlers(): void {
@@ -541,10 +619,7 @@ class SikeKarGame {
         }
         if (this.state === 'mp_lobby') {
           this.ui.renderMpLobby(room, localId);
-        } else if (
-          this.sessionMode === 'multiplayer' &&
-          (this.state === 'playing' || this.state === 'paused')
-        ) {
+        } else if (this.isMpMatchActive()) {
           this.remotePlayers.syncRoomMembers(room.players, localId);
         }
       },
@@ -564,10 +639,7 @@ class SikeKarGame {
       },
       onPlayerLeft: (playerId, reason) => {
         this.remotePlayers.removePlayer(playerId);
-        if (
-          this.sessionMode === 'multiplayer' &&
-          (this.state === 'playing' || this.state === 'paused')
-        ) {
+        if (this.isMpMatchActive()) {
           this.bus.emit('popup', {
             text: reason === 'left' ? 'A RIDER LEFT THE ROOM' : 'A RIDER DISCONNECTED',
             tone: 'gold',
@@ -578,10 +650,7 @@ class SikeKarGame {
         this.startMultiplayerMatch(room, spawns, raceState);
       },
       onWorldState: (_serverTime, poses, cops) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         this.remotePlayers.pushWorldState(
@@ -593,19 +662,13 @@ class SikeKarGame {
         this.mpCopsSnapshot = cops;
       },
       onRaceState: (raceState) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         this.applyRaceStateSnapshot(raceState);
       },
       onFareAssigned: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         this.objectives.setAssignedDropoff(msg.dropoffSpotIndex, this.player);
@@ -626,22 +689,18 @@ class SikeKarGame {
         this.items.setMpInventory(msg.itemId, msg.ammo, false);
       },
       onItemUsed: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         const localId = this.mp.getPlayerId();
         const isLocalOrigin = localId !== null && msg.playerId === localId;
-        const originPoseFn = isLocalOrigin
-          ? () => ({
-              x: this.player.position.x,
-              y: this.player.position.y,
-              z: this.player.position.z,
-              yaw: this.player.yaw,
-            })
-          : () => this.remotePlayers.getRivalPose(msg.playerId);
+        if (
+          !isLocalOrigin &&
+          msg.itemId === 'rocket' &&
+          !this.remotePlayers.isRivalVisible(msg.playerId)
+        ) {
+          return;
+        }
         this.items.spawnRemoteItemFx(
           msg.itemId,
           msg.x,
@@ -652,56 +711,107 @@ class SikeKarGame {
           this.player,
           (trauma) => this.chaseCam.addTrauma(trauma),
           isLocalOrigin,
-          originPoseFn,
         );
       },
       onSkillUsed: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
+        if (msg.action === 'invisible') return;
         const localId = this.mp.getPlayerId();
         if (localId && msg.playerId === localId) return;
-        const pos = new THREE.Vector3(msg.x, msg.y, msg.z);
-        const dist = pos.distanceTo(this.player.position);
+
+        // Enforce stealth safety: never spawn VFX or overhead icons for invisible opponents
+        const rivalPos = this.remotePlayers.getRivalPosition(msg.playerId);
+        if (!rivalPos) return;
+
+        const skillMap: Partial<Record<typeof msg.action, SkillId>> = {
+          boom: 'boom',
+          jump: 'jump',
+          time_trace: 'time_trace',
+          tar_start: 'tar',
+          apex_drifter: 'godlike_drifter',
+        };
+        const mappedSkill = skillMap[msg.action];
+        if (!mappedSkill) return;
+
+        const dist = rivalPos.distanceTo(this.player.position);
+        if (dist <= 75) {
+          this.fx.spawnSkillVfx(mappedSkill, rivalPos);
+          this.fx.spawnOverheadSkillIcon(mappedSkill, () =>
+            this.remotePlayers.getRivalPosition(msg.playerId),
+          );
+        }
+
         if (msg.action === 'boom' && dist <= 55) {
-          this.fx.spawnBoostBurst(pos, true);
+          this.fx.spawnBoostBurst(rivalPos, true);
           this.sound.playExplosionBoom();
           if (dist < 14) this.chaseCam.addTrauma(0.32);
         } else if (msg.action === 'jump' && dist <= 40) {
-          this.fx.spawnBoostBurst(pos, false);
+          this.fx.spawnBoostBurst(rivalPos, false);
           this.sound.playJump();
+        } else if (msg.action === 'time_trace' && dist <= 55) {
+          this.sound.playTimeWarp();
+        } else if (msg.action === 'tar_start' && dist <= 45) {
+          this.sound.playImpact(0.35);
+        } else if (msg.action === 'apex_drifter' && dist <= 55) {
+          this.fx.spawnBoostBurst(rivalPos, true);
+          this.sound.playBoost(true);
         }
       },
       onTarSpawned: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         const localId = this.mp.getPlayerId();
         if (localId && msg.ownerId === localId) return;
         this.world.spawnTarPuddle(msg.x, msg.z, 0);
       },
+      onRoadBlockerSpawned: (msg) => {
+        if (!this.isMpMatchActive()) {
+          return;
+        }
+        const localId = this.mp.getPlayerId();
+        if (localId && msg.ownerId === localId) return;
+        this.world.spawnRoadBlocker(msg.x, msg.z, msg.spanAxis, msg.durationSec);
+        const barrierPos = new THREE.Vector3(msg.x, 0, msg.z);
+        if (barrierPos.distanceTo(this.player.position) <= 75) {
+          this.fx.spawnSkillVfx('road_blocker', barrierPos);
+          if (barrierPos.distanceTo(this.player.position) <= 60) {
+            this.sound.playImpact(0.55);
+          }
+        }
+        if (this.remotePlayers.getRivalPosition(msg.ownerId)) {
+          this.fx.spawnOverheadSkillIcon('road_blocker', () =>
+            this.remotePlayers.getRivalPosition(msg.ownerId),
+          );
+        }
+      },
       onPlayerHit: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         const localId = this.mp.getPlayerId();
         if (localId && msg.targetId === localId) {
+          if (this.mpRespawning) return;
+          const jamSec = msg.disableSkillSec ?? 0;
+          if (jamSec > 0) {
+            this.skills.disableFor(jamSec, this.player);
+          }
+
+          if (msg.damage === 0 && msg.slowSec === 0 && jamSec > 0) {
+            this.fx.spawnImpactBurst(this.player.position, 10);
+            this.chaseCam.addTrauma(0.25);
+            this.bus.emit('popup', { text: msg.label, tone: 'danger' });
+            return;
+          }
+
           const applied = this.player.applyMpSabotageHit(
             msg.impulseX,
             msg.impulseZ,
             msg.damage,
             msg.slowSec,
             msg.source === 'jammer' ? 0.4 : 0.45,
-            msg.source === 'jammer',
           );
           if (applied) {
             this.fx.spawnImpactBurst(this.player.position, 14);
@@ -717,28 +827,31 @@ class SikeKarGame {
         }
 
         const rivalPos = this.remotePlayers.getRivalPosition(msg.targetId);
+        const jamOnly = msg.damage === 0 && (msg.disableSkillSec ?? 0) > 0;
         if (rivalPos && rivalPos.distanceTo(this.player.position) <= 55) {
-          this.fx.spawnImpactBurst(rivalPos, 14);
+          this.fx.spawnImpactBurst(rivalPos, jamOnly ? 10 : 14);
           this.bus.emit('floatingText', {
             worldPos: rivalPos.clone().add(new THREE.Vector3(0, 2.0, 0)),
-            text: `-${Math.round(msg.damage)}`,
+            text: jamOnly ? 'JAMMED!' : `-${Math.round(msg.damage)}`,
             kind: 'damage',
           });
         }
         if (localId && msg.attackerId === localId) {
-          this.sound.playImpact(0.7);
-          this.chaseCam.addTrauma(0.25);
-          this.bus.emit('popup', {
-            text: `${msg.label} -${Math.round(msg.damage)}`,
-            tone: 'gold',
-          });
+          if (jamOnly) {
+            this.chaseCam.addTrauma(0.2);
+            this.bus.emit('popup', { text: 'RIVAL ABILITIES DISABLED!', tone: 'gold' });
+          } else {
+            this.sound.playImpact(0.7);
+            this.chaseCam.addTrauma(0.25);
+            this.bus.emit('popup', {
+              text: `${msg.label} -${Math.round(msg.damage)}`,
+              tone: 'gold',
+            });
+          }
         }
       },
       onPlayerBusted: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         const localId = this.mp.getPlayerId();
@@ -762,10 +875,7 @@ class SikeKarGame {
         }
       },
       onPoliceEvent: (msg) => {
-        if (
-          this.sessionMode !== 'multiplayer' ||
-          (this.state !== 'playing' && this.state !== 'paused')
-        ) {
+        if (!this.isMpMatchActive()) {
           return;
         }
         this.mpHeatLevel = msg.heatLevel;
@@ -818,6 +928,7 @@ class SikeKarGame {
           this.ui.setMpRespawnBanner(false);
           this.player.resetAt(msg.x, msg.z, msg.yaw);
           this.player.clearSabotageEffects();
+          this.skills.onRespawn(this.player);
           this.items.clearMpPendingUse();
           this.player.grantSpawnProtection(msg.protectionMs / 1000);
           this.mpSpawnProtectUntilMs = performance.now() + msg.protectionMs;
@@ -835,6 +946,7 @@ class SikeKarGame {
         this.mpCopsSnapshot = [];
         this.skills.setMultiplayerHook(null);
         this.skills.cancelActiveOnWreck(this.player);
+        this.ui.closeFullMap();
         this.items.clearMpPendingUse();
         this.police.reset();
         this.ui.setMpRespawnBanner(false);
@@ -885,6 +997,7 @@ class SikeKarGame {
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
     this.remotePlayers.clear();
+    void this.pingMonitor.probeNow();
     this.ui.setMpEntryState({
       defaultName: this.mpName,
       prefillCode,
@@ -954,6 +1067,28 @@ class SikeKarGame {
       }
       this.mpBustedProgress = me.respawning ? 0 : (me.bustedProgress ?? 0);
       this.bus.emit('bustedChanged', { progress: this.mpBustedProgress });
+      this.skills.setRoleModelWantedSec(me.respawning ? 0 : (me.roleModelWantedSec ?? 0));
+    }
+
+    for (const p of raceState.players) {
+      const isWanted = !p.respawning && (p.roleModelWantedSec ?? 0) > 0.05;
+      const wasWanted = this.prevRoleModelWanted.get(p.id) ?? false;
+      this.prevRoleModelWanted.set(p.id, isWanted);
+      if (!wasWanted && isWanted) {
+        if (localId && p.id === localId) {
+          this.fx.spawnSkillVfx('role_model', this.player.position);
+          this.fx.spawnOverheadSkillIcon('role_model', () => this.player.position);
+          this.sound.playSirenChirp();
+        } else {
+          const rivalPos = this.remotePlayers.getRivalPosition(p.id);
+          if (rivalPos) {
+            this.fx.spawnSkillVfx('role_model', rivalPos);
+            this.fx.spawnOverheadSkillIcon('role_model', () =>
+              this.remotePlayers.getRivalPosition(p.id),
+            );
+          }
+        }
+      }
     }
   }
 
@@ -987,6 +1122,7 @@ class SikeKarGame {
     this.mpBustedProgress = 0;
     this.mpPendingScoreDelta = 0;
     this.lastScoreReportSentMs = 0;
+    this.prevRoleModelWanted.clear();
     this.skillQueued = false;
     this.itemQueued = false;
     this.interactQueued = false;
@@ -995,12 +1131,14 @@ class SikeKarGame {
     this.fx.reset();
     this.world.resetDynamicState();
     this.police.reset();
+    this.ui.closeFullMap();
     this.items.resetMultiplayer(raceState.crates);
     this.objectives.resetMultiplayer(room.fareTarget, raceState.pickups, this.player);
 
     const skillId = localPlayer?.skillId ?? this.settings.selectedSkill;
     this.settings.selectedSkill = skillId;
     this.saveAndEmitSettings();
+    this.player.configurePassive(skillId);
     this.skills.reset(skillId);
     this.skills.setMultiplayerHook((action, x, y, z, yaw) => {
       this.mp.sendSkillAction(action, x, y, z, yaw);
@@ -1055,8 +1193,10 @@ class SikeKarGame {
     this.mpDispatchMsLeft = 0;
     this.mpPendingScoreDelta = 0;
     this.lastScoreReportSentMs = 0;
+    this.prevRoleModelWanted.clear();
     this.skills.setMultiplayerHook(null);
-    this.skills.reset(this.settings.selectedSkill);
+    this.player.configurePassive(this.getSoloEffectiveSkill());
+    this.skills.reset(this.getSoloEffectiveSkill());
     this.police.reset();
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
@@ -1092,8 +1232,10 @@ class SikeKarGame {
     this.mpDispatchMsLeft = 0;
     this.mpPendingScoreDelta = 0;
     this.lastScoreReportSentMs = 0;
+    this.prevRoleModelWanted.clear();
     this.skills.setMultiplayerHook(null);
-    this.skills.reset(this.settings.selectedSkill);
+    this.player.configurePassive(this.getSoloEffectiveSkill());
+    this.skills.reset(this.getSoloEffectiveSkill());
     this.police.reset();
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
     this.remotePlayers.clear();
@@ -1122,16 +1264,20 @@ class SikeKarGame {
     this.mpRespawnSecLeft = 0;
     this.mpSpawnProtectUntilMs = 0;
     this.mp.disconnect();
+    this.prevRoleModelWanted.clear();
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
     this.sikeKarMesh.setAccentColor(0x1e6b4a);
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
+    this.ui.closeFullMap();
+    const soloSkill = this.getSoloEffectiveSkill();
     this.fx.reset();
     this.world.resetDynamicState();
+    this.player.configurePassive(soloSkill);
     this.player.reset();
     this.police.reset();
-    this.skills.reset(this.settings.selectedSkill);
+    this.skills.reset(soloSkill);
     this.skills.setMultiplayerHook(null);
     this.mpCopsSnapshot = [];
     this.mpBustedProgress = 0;
@@ -1144,11 +1290,16 @@ class SikeKarGame {
     this.ui.setGameState('landing');
   }
 
+  private getSoloEffectiveSkill(): SkillId {
+    return isMpOnlySkill(this.settings.selectedSkill) ? 'boom' : this.settings.selectedSkill;
+  }
+
   private startGame(): void {
     this.mpRespawning = false;
     this.mpRespawnSecLeft = 0;
     this.mpSpawnProtectUntilMs = 0;
     this.mp.disconnect();
+    this.prevRoleModelWanted.clear();
     this.remotePlayers.clear();
     this.sessionMode = 'solo';
     this.ui.setSessionMode('solo');
@@ -1173,11 +1324,14 @@ class SikeKarGame {
         ? requiredFaresForDuration(this.settings.survivalDuration)
         : 0;
 
+    const soloSkill = this.getSoloEffectiveSkill();
+    this.ui.closeFullMap();
     this.fx.reset();
     this.world.resetDynamicState();
+    this.player.configurePassive(soloSkill);
     this.player.reset();
     this.police.reset();
-    this.skills.reset(this.settings.selectedSkill);
+    this.skills.reset(soloSkill);
     this.skills.setMultiplayerHook(null);
     this.mpCopsSnapshot = [];
     this.mpBustedProgress = 0;
@@ -1205,6 +1359,8 @@ class SikeKarGame {
 
   private pauseGame(): void {
     if (this.state !== 'playing') return;
+    this.skills.cancelRoadBlockerTargeting();
+    this.ui.closeFullMap();
     this.state = 'paused';
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
     this.ui.setGameState('paused');
@@ -1218,6 +1374,8 @@ class SikeKarGame {
   }
 
   private triggerGameOver(reason: GameOverReason): void {
+    this.skills.cancelRoadBlockerTargeting();
+    this.ui.closeFullMap();
     this.state = 'gameover';
     this.sound.updateContinuous(0.016, 0, 0, 999, false);
     this.ui.syncCopHealthBars([]);
@@ -1257,6 +1415,14 @@ class SikeKarGame {
     this.settings.reduceShake = !this.settings.reduceShake;
     this.chaseCam.setReduceShake(this.settings.reduceShake);
     this.saveAndEmitSettings();
+  }
+
+  private toggleShowFps(): void {
+    this.settings.showFps = !this.settings.showFps;
+    this.saveAndEmitSettings();
+    if (this.settings.showFps) {
+      this.ui.updateFps(this.fps);
+    }
   }
 
   private setPlatformMode(mode: PlatformMode): void {
@@ -1314,6 +1480,7 @@ class SikeKarGame {
     this.bellQueued = false;
     let skillPressed = this.skillQueued;
     this.skillQueued = false;
+    const accelHeld = touch.accelHeld;
     let itemPressed = this.itemQueued;
     this.itemQueued = false;
     let interactPressed = this.interactQueued;
@@ -1360,6 +1527,7 @@ class SikeKarGame {
       lookBack,
       bellPressed,
       skillPressed,
+      accelHeld,
       itemPressed,
       interactPressed,
     };
@@ -1371,6 +1539,13 @@ class SikeKarGame {
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
     this.fps = THREE.MathUtils.lerp(this.fps, 1 / rawDt, 0.1);
+    if (this.settings.showFps) {
+      this.fpsUiAccum += rawDt;
+      if (this.fpsUiAccum >= 0.25) {
+        this.fpsUiAccum = 0;
+        this.ui.updateFps(this.fps);
+      }
+    }
 
     if (
       this.state === 'landing' ||
@@ -1412,6 +1587,7 @@ class SikeKarGame {
           lookBack: false,
           bellPressed: false,
           skillPressed: false,
+          accelHeld: false,
           itemPressed: false,
           interactPressed: false,
         }
@@ -1428,6 +1604,7 @@ class SikeKarGame {
           Math.abs(input.steer) > 0.05 ||
           input.drift ||
           input.skillPressed ||
+          input.accelHeld ||
           input.itemPressed ||
           input.interactPressed)
       ) {
@@ -1485,6 +1662,16 @@ class SikeKarGame {
       }
     }
 
+    const canUseControls = !this.mpRespawning && !this.ui.isRoadBlockerTargetMode();
+    this.skills.updateAccelerate(
+      dt,
+      canUseControls && input.drift,
+      input.steer,
+      input.brake,
+      this.player,
+      canUseControls && input.accelHeld,
+    );
+
     const { driftSlipRatio, outOfBounds } = this.player.update(dt, input, this.world, {
       onImpact: (strength, pos) => {
         this.fx.spawnImpactBurst(pos, 10);
@@ -1513,6 +1700,9 @@ class SikeKarGame {
       onBigDrift: (tier) => {
         if (!isMp) this.fx.triggerHitStop(tier >= 4 ? 42 : 28, 0.14);
         this.chaseCam.addTrauma(tier >= 4 ? 0.28 : 0.18);
+      },
+      onGodlikeDriftExit: () => {
+        this.skills.onGodlikeDriftExit(this.player, (trauma) => this.chaseCam.addTrauma(trauma));
       },
       onLaphetYayCollected: () => {
         this.skills.reduceCooldownByFraction(0.4);
@@ -1652,7 +1842,11 @@ class SikeKarGame {
           speed: this.player.speed,
           steerVisual: input.steer,
           isDrifting: this.player.isDrifting,
-          boostActive: this.player.boostTimer > 0,
+          boostActive:
+            this.player.boostTimer > 0 ||
+            this.player.rocketTimer > 0 ||
+            this.player.accelerateActive ||
+            this.player.apexDrifterActive,
           invisible: this.skills.isInvisible(),
           respawning: this.mpRespawning,
           protected: spawnProtected,
@@ -1662,6 +1856,14 @@ class SikeKarGame {
     }
 
     this.world.update(dt, this.elapsedTime, this.player.position);
+    if (
+      (this.player.rocketTimer > 0 ||
+        this.player.accelerateActive ||
+        this.player.apexDrifterActive) &&
+      Math.random() < dt * 14
+    ) {
+      this.fx.spawnBoostBurst(this.player.position, false);
+    }
     this.fx.update(dt);
 
     this.sound.updateContinuous(
@@ -1678,7 +1880,10 @@ class SikeKarGame {
       this.player.yaw,
       this.player.speed,
       this.player.isDrifting,
-      this.player.boostTimer > 0,
+      this.player.boostTimer > 0 ||
+        this.player.rocketTimer > 0 ||
+        this.player.accelerateActive ||
+        this.player.apexDrifterActive,
       input.lookBack,
       this.world,
     );
@@ -1757,6 +1962,7 @@ class SikeKarGame {
     const rivals = isMp ? this.remotePlayers.getRadarMarkers() : [];
     const totalRiders = isMp ? this.remotePlayers.getRivalCount() + 1 : 1;
     const activeRadarTargets = this.objectives.getActiveRadarTargets();
+    const activeCrates = this.items.getActiveCrateMarkers();
     this.ui.updateLiveWidgets(
       this.player.speed,
       displayClockSec,
@@ -1770,6 +1976,7 @@ class SikeKarGame {
       activeRadarTargets,
       rivals,
       totalRiders,
+      activeCrates,
     );
 
     this.renderer.render(this.scene, this.chaseCam.camera);

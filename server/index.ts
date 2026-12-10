@@ -60,7 +60,25 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    const corsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Cache-Control': 'no-store',
+    };
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      ...corsHeaders,
+      'Content-Type': 'application/json; charset=utf-8',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
     res.end(
       JSON.stringify({
         ok: true,

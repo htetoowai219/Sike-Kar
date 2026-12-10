@@ -112,6 +112,7 @@ interface MatchState {
   matchTimer: ReturnType<typeof setInterval> | null;
   lastPeriodicSyncAt: number;
   lastAnyBustedActive: boolean;
+  lastAnyRoleModelWanted: boolean;
   lastScoreReportAt: Map<string, number>;
   departedStandings: Omit<MatchStanding, 'rank'>[];
 }
@@ -689,15 +690,20 @@ export class RoomManager {
       maxAmmo: member.race.equippedItem ? MP_ITEMS_MAX_AMMO[member.race.equippedItem] : 0,
     });
 
-    this.broadcast(room, {
-      type: 'item_used',
+    const payload = {
+      type: 'item_used' as const,
       playerId: member.id,
       itemId: usedItem,
       x: msg.x,
       y: msg.y,
       z: msg.z,
       yaw: msg.yaw,
-    });
+    };
+    if (usedItem === 'rocket' && member.pose?.invisible === true) {
+      this.send(member.ws, payload);
+    } else {
+      this.broadcast(room, payload);
+    }
 
     room.matchState.policeSim.spawnItem(
       member.id,
@@ -740,6 +746,7 @@ export class RoomManager {
       msg.x,
       msg.y,
       msg.z,
+      msg.yaw,
       this.toSimPlayers(room, now),
       now,
       this.createPoliceCallbacks(room, now),
@@ -750,7 +757,12 @@ export class RoomManager {
       member.pose.invisible = true;
     }
 
-    if (msg.action === 'tar_drop') {
+    if (
+      msg.action === 'invisible' ||
+      msg.action === 'tar_drop' ||
+      msg.action === 'road_blocker' ||
+      member.pose?.invisible === true
+    ) {
       return;
     }
 
@@ -811,6 +823,9 @@ export class RoomManager {
 
     const now = Date.now();
     if (member.race.respawningUntil > now) return;
+
+    room.matchState.policeSim.recordPlayerWrecked(member.id, this.toSimPlayers(room, now), now);
+    room.matchState.policeSim.clearPlayerOnRespawnOrLeave(member.id);
 
     member.race.carriedFare = null;
     member.race.respawningUntil = now + MP_RESPAWN_COOLDOWN_MS;
@@ -884,6 +899,7 @@ export class RoomManager {
   private toSimPlayers(room: RoomRecord, now: number): SimPlayerInput[] {
     return room.members.map((m) => ({
       id: m.id,
+      skillId: m.state.skillId,
       pose: m.pose,
       respawning: m.race.respawningUntil > now,
       faresDone: m.race.faresDone,
@@ -901,6 +917,8 @@ export class RoomManager {
       onPlayerBusted: (playerId) => {
         const target = room.members.find((m) => m.id === playerId);
         if (!target || target.race.respawningUntil > now) return;
+        room.matchState?.policeSim.recordPlayerWrecked(playerId, this.toSimPlayers(room, now), now);
+        room.matchState?.policeSim.clearPlayerOnRespawnOrLeave(playerId);
         target.race.carriedFare = null;
         target.race.respawningUntil = now + MP_RESPAWN_COOLDOWN_MS;
         target.race.protectedUntil = 0;
@@ -935,6 +953,16 @@ export class RoomManager {
           ownerId,
           x,
           z,
+        });
+      },
+      onRoadBlockerSpawned: (ownerId, x, z, spanAxis, durationSec) => {
+        this.broadcast(room, {
+          type: 'road_blocker_spawned',
+          ownerId,
+          x,
+          z,
+          spanAxis,
+          durationSec,
         });
       },
     };
@@ -1133,6 +1161,7 @@ export class RoomManager {
       matchTimer: null,
       lastPeriodicSyncAt: now,
       lastAnyBustedActive: false,
+      lastAnyRoleModelWanted: false,
       lastScoreReportAt: new Map(),
       departedStandings: [],
     };
@@ -1277,14 +1306,20 @@ export class RoomManager {
     const anyBustedActive = room.members.some(
       (m) => match.policeSim.getPlayerBustedProgress(m.id) > 0,
     );
+    const anyRoleModelWanted = room.members.some(
+      (m) => match.policeSim.getPlayerRoleModelWantedSec(m.id) > 0,
+    );
     const bustedTransitioned = anyBustedActive || match.lastAnyBustedActive;
+    const roleModelTransitioned = anyRoleModelWanted !== match.lastAnyRoleModelWanted;
     match.lastAnyBustedActive = anyBustedActive;
+    match.lastAnyRoleModelWanted = anyRoleModelWanted;
     const dispatchCountdownActive =
       now - match.startedAt < MP_POLICE_DISPATCH_DELAY_MS;
     if (
       dirty ||
       bustedTransitioned ||
-      ((anyRespawning || dispatchCountdownActive) &&
+      roleModelTransitioned ||
+      ((anyRespawning || dispatchCountdownActive || anyRoleModelWanted) &&
         now - match.lastPeriodicSyncAt >= RACE_PERIODIC_SYNC_MS)
     ) {
       this.broadcastRaceState(room, now);
@@ -1328,6 +1363,8 @@ export class RoomManager {
         respawning: m.race.respawningUntil > now,
         respawnMsLeft: Math.max(0, m.race.respawningUntil - now),
         bustedProgress: Math.round(match?.policeSim.getPlayerBustedProgress(m.id) ?? 0),
+        roleModelWantedSec:
+          Math.round((match?.policeSim.getPlayerRoleModelWantedSec(m.id) ?? 0) * 10) / 10,
       }))
       .sort((a, b) => {
         if (b.faresDone !== a.faresDone) return b.faresDone - a.faresDone;

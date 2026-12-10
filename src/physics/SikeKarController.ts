@@ -3,8 +3,10 @@ import {
   EventBus,
   InputState,
   SIKE_KAR_RADIUS,
+  SkillId,
   WORLD_HALF_SIZE,
   forwardFromYaw,
+  isPassiveSkill,
   normalizeAngle,
   rightFromYaw,
 } from '../types';
@@ -23,6 +25,7 @@ export interface SikeKarUpdateCallbacks {
   onLaphetYayCollected?: () => void;
   onJumpLand?: (pos: THREE.Vector3) => void;
   onBigDrift?: (tier: 0 | 1 | 2 | 3 | 4) => void;
+  onGodlikeDriftExit?: () => void;
 }
 
 export class SikeKarController {
@@ -41,7 +44,6 @@ export class SikeKarController {
   crateSlowTimer = 0;
   sabotageSlowTimer = 0;
   sabotageSlowFactor = 1.0;
-  empBlockBoostTimer = 0;
   timeSincePoliceHit = 99;
   private readonly rivalRamCooldowns = new Map<string, number>();
 
@@ -68,12 +70,22 @@ export class SikeKarController {
   driftComboTimer = 0;
   boostTimer = 0;
   boostPower = 0;
+  rocketTimer = 0;
+  accelerateActive = false;
   invulnTimer = 0;
   spawnProtectTimer = 0;
   wreckedLocked = false;
 
   health = 100;
-  readonly maxHealth = 100;
+  maxHealth = 100;
+
+  // Passive ability state
+  passiveSkill: SkillId = 'boom';
+  passiveSuppressed = false;
+  apexDrifterActive = false;
+  guardianShield = 0;
+  readonly guardianMaxShield = 20;
+  guardianUndamagedTimer = 0;
 
   readonly baseMaxSpeed = 23.5;
   readonly boostExtraSpeed = 9.5;
@@ -119,7 +131,6 @@ export class SikeKarController {
     this.crateSlowTimer = 0;
     this.sabotageSlowTimer = 0;
     this.sabotageSlowFactor = 1.0;
-    this.empBlockBoostTimer = 0;
     this.rivalRamCooldowns.clear();
     this.timeSincePoliceHit = 99;
     this.repairDwellTimer = 0;
@@ -142,16 +153,22 @@ export class SikeKarController {
     this.calloutThrottle = 0;
     this.boostTimer = 0;
     this.boostPower = 0;
+    this.rocketTimer = 0;
+    this.accelerateActive = false;
     this.invulnTimer = 0;
     this.spawnProtectTimer = 0;
     this.wreckedLocked = false;
+    this.passiveSuppressed = false;
+    this.apexDrifterActive = false;
+    this.guardianShield = 0;
+    this.guardianUndamagedTimer = 0;
     this.health = this.maxHealth;
     this.prevTier = 0;
     this.mesh.setHasPassenger(false);
     this.mesh.setStealthVisual(false);
     this.mesh.setRespawnState(false, false);
     this.syncTransform();
-    this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
+    this.emitHealthChanged();
     this.bus.emit('driftChanged', { isDrifting: false, charge: 0, tier: 0, boostActive: false });
     this.bus.emit('driftCallout', {
       phase: 'clear',
@@ -190,11 +207,18 @@ export class SikeKarController {
       this.driftCharge = 0;
       this.boostTimer = 0;
       this.boostPower = 0;
+      this.rocketTimer = 0;
+      this.accelerateActive = false;
+      this.apexDrifterActive = false;
+      this.passiveSuppressed = false;
+      this.guardianShield = 0;
+      this.guardianUndamagedTimer = 0;
       this.edgeLoiterTimer = 0;
       this.perimeterWarnShown = false;
       this.hasPassenger = false;
       this.mesh.setHasPassenger(false);
       this.mesh.setRespawnState(true, false);
+      this.emitHealthChanged();
       this.bus.emit('perimeterWarning', { active: false, secondsLeft: 5 });
       this.bus.emit('driftChanged', { isDrifting: false, charge: 0, tier: 0, boostActive: false });
       this.bus.emit('driftCallout', {
@@ -226,18 +250,106 @@ export class SikeKarController {
     }
   }
 
+  /** Activates Rocket Booster: 1.5x max speed and forced forward throttle (no brakes/stopping). */
+  activateRocket(duration = 5.0): void {
+    this.rocketTimer = Math.max(this.rocketTimer, duration);
+  }
+
+  setAccelerateActive(active: boolean): void {
+    this.accelerateActive = !this.wreckedLocked && active;
+  }
+
+  configurePassive(skillId: SkillId): void {
+    this.passiveSkill = skillId;
+    this.maxHealth = skillId === 'brute' ? 150 : 100;
+    this.passiveSuppressed = false;
+    this.apexDrifterActive = false;
+    this.guardianShield = 0;
+    this.guardianUndamagedTimer = 0;
+    this.health = Math.min(this.health, this.maxHealth);
+    this.emitHealthChanged();
+  }
+
+  setPassiveSuppressed(suppressed: boolean): void {
+    const prev = this.passiveSuppressed;
+    this.passiveSuppressed = suppressed;
+    if (suppressed) {
+      this.apexDrifterActive = false;
+    }
+    if (prev !== suppressed && this.passiveSkill === 'guardian') {
+      this.emitHealthChanged();
+    }
+  }
+
+  setApexDrifterActive(active: boolean): void {
+    this.apexDrifterActive = !this.wreckedLocked && !this.passiveSuppressed && active;
+  }
+
+  resetGuardianState(): void {
+    this.guardianShield = 0;
+    this.guardianUndamagedTimer = 0;
+    this.emitHealthChanged();
+  }
+
+  stepGuardianShield(dt: number): void {
+    if (this.passiveSkill !== 'guardian' || this.wreckedLocked) return;
+    if (this.passiveSuppressed) return;
+    this.guardianUndamagedTimer += dt;
+    if (this.guardianUndamagedTimer >= 7.0 && this.guardianShield < this.guardianMaxShield) {
+      const prevFloor = Math.floor(this.guardianShield);
+      this.guardianShield = Math.min(this.guardianMaxShield, this.guardianShield + dt);
+      if (
+        Math.floor(this.guardianShield) !== prevFloor ||
+        this.guardianShield >= this.guardianMaxShield
+      ) {
+        this.emitHealthChanged();
+      }
+    }
+  }
+
+  emitHealthChanged(): void {
+    const isGuardian = this.passiveSkill === 'guardian';
+    this.bus.emit('healthChanged', {
+      health: this.health,
+      maxHealth: this.maxHealth,
+      shield: isGuardian ? this.guardianShield : 0,
+      maxShield: isGuardian ? this.guardianMaxShield : 0,
+      shieldJammed: isGuardian && this.passiveSuppressed,
+    });
+  }
+
   applyDamage(amount: number, ignoreInvuln = false): boolean {
+    if (amount <= 0) return false;
+    if (this.apexDrifterActive && !this.passiveSuppressed) return false;
     if (!ignoreInvuln && this.invulnTimer > 0) return false;
+
+    const finalDmg = this.passiveSkill === 'flash' ? amount * 1.5 : amount;
+    this.guardianUndamagedTimer = 0;
+
+    let absorbed = 0;
+    let hpDmg = finalDmg;
+    if (this.passiveSkill === 'guardian' && !this.passiveSuppressed && this.guardianShield > 0) {
+      absorbed = Math.min(this.guardianShield, finalDmg);
+      this.guardianShield = Math.max(0, this.guardianShield - absorbed);
+      hpDmg = finalDmg - absorbed;
+    }
+
     const prev = this.health;
-    this.health = Math.max(0, this.health - amount);
+    this.health = Math.max(0, this.health - hpDmg);
     this.invulnTimer = 0.75;
-    this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
+    this.emitHealthChanged();
     const lost = Math.round(prev - this.health);
     if (lost > 0) {
       this.bus.emit('floatingText', {
         worldPos: this.position.clone().add(new THREE.Vector3(0, 1.8, 0)),
         text: `-${lost}`,
         kind: 'damage',
+      });
+    } else if (Math.round(absorbed) > 0) {
+      this.bus.emit('floatingText', {
+        worldPos: this.position.clone().add(new THREE.Vector3(0, 1.8, 0)),
+        text: `SHD -${Math.round(absorbed)}`,
+        kind: 'score',
       });
     }
     return true;
@@ -251,7 +363,6 @@ export class SikeKarController {
   clearSabotageEffects(): void {
     this.sabotageSlowTimer = 0;
     this.sabotageSlowFactor = 1.0;
-    this.empBlockBoostTimer = 0;
     this.knockbackVel.set(0, 0, 0);
   }
 
@@ -261,9 +372,14 @@ export class SikeKarController {
     damage: number,
     slowSec: number,
     slowMaxFrac = 0.45,
-    blockBoost = false,
   ): boolean {
-    if (this.wreckedLocked || this.spawnProtectTimer > 0) return false;
+    if (
+      this.wreckedLocked ||
+      this.spawnProtectTimer > 0 ||
+      (this.apexDrifterActive && !this.passiveSuppressed)
+    ) {
+      return false;
+    }
     const hitApplied = this.applyDamage(damage, true);
     if (impulseX !== 0 || impulseZ !== 0) {
       this.knockbackVel.x += impulseX;
@@ -284,11 +400,6 @@ export class SikeKarController {
     if (slowSec > 0) {
       this.sabotageSlowTimer = Math.max(this.sabotageSlowTimer, slowSec);
       this.sabotageSlowFactor = Math.min(this.sabotageSlowFactor, slowMaxFrac);
-    }
-    if (blockBoost && slowSec > 0) {
-      this.empBlockBoostTimer = Math.max(this.empBlockBoostTimer, slowSec);
-      this.boostTimer = 0;
-      this.boostPower = 0;
     }
     return hitApplied;
   }
@@ -372,17 +483,15 @@ export class SikeKarController {
       this.sabotageSlowTimer = Math.max(0, this.sabotageSlowTimer - dt);
       if (this.sabotageSlowTimer === 0) this.sabotageSlowFactor = 1.0;
     }
-    if (this.empBlockBoostTimer > 0) {
-      this.empBlockBoostTimer = Math.max(0, this.empBlockBoostTimer - dt);
-      this.boostTimer = 0;
-      this.boostPower = 0;
-    }
     if (this.repairCooldown > 0) this.repairCooldown = Math.max(0, this.repairCooldown - dt);
     this.timeSincePoliceHit = Math.min(99, this.timeSincePoliceHit + dt);
 
     if (this.boostTimer > 0) {
       this.boostTimer = Math.max(0, this.boostTimer - dt);
       if (this.boostTimer === 0) this.boostPower = 0;
+    }
+    if (this.rocketTimer > 0) {
+      this.rocketTimer = Math.max(0, this.rocketTimer - dt);
     }
 
     // Surface / Flyover elevation
@@ -411,33 +520,58 @@ export class SikeKarController {
 
     const heightAboveGround = Math.max(0, this.position.y - groundY);
 
-    // Tar slowdown (20% up to 80%) when grounded on road level
+    // Tar slowdown (20% up to 80%; Flash cuts slowdown by 50% when un-suppressed)
     let tarFactor = 1.0;
     if (this.position.y < 0.65 && world.isPointInTar(this.position.x, this.position.z, true)) {
       this.tarExposure = Math.min(3.0, this.tarExposure + dt);
-      tarFactor = 1 - (0.2 + 0.6 * (this.tarExposure / 3.0));
+      const baseTarSlow = 0.2 + 0.6 * (this.tarExposure / 3.0);
+      const tarSlowMult = this.passiveSkill === 'flash' && !this.passiveSuppressed ? 0.5 : 1.0;
+      tarFactor = 1 - baseTarSlow * tarSlowMult;
     } else {
       this.tarExposure = Math.max(0, this.tarExposure - dt * 2.0);
     }
 
     const crateFactor = this.crateSlowTimer > 0 ? 0.6 : 1.0;
     const sabotageFactor = this.sabotageSlowTimer > 0 ? this.sabotageSlowFactor : 1.0;
+    const rocketActive = this.rocketTimer > 0;
+    const accelBoost = this.accelerateActive;
+    let passiveSpeedMult = 1.0;
+    if (!this.passiveSuppressed) {
+      if (this.passiveSkill === 'brute') passiveSpeedMult = 0.75;
+      else if (this.passiveSkill === 'flash') passiveSpeedMult = 1.25;
+      else if (this.passiveSkill === 'godlike_drifter' && this.apexDrifterActive) {
+        passiveSpeedMult = 1.35;
+      }
+    }
     const activeMaxSpeed =
       (this.baseMaxSpeed + (this.boostTimer > 0 ? this.boostPower : 0)) *
       tarFactor *
       crateFactor *
-      sabotageFactor;
+      sabotageFactor *
+      (rocketActive ? 1.5 : 1.0) *
+      (accelBoost ? 1.5 : 1.0) *
+      passiveSpeedMult;
+
+    // Rocket locks throttle to 100% with no brakes; Accelerate auto-throttles forward unless braking
+    const effBrake = rocketActive ? 0 : input.brake;
+    const effThrottle = rocketActive ? 1.0 : effBrake > 0 ? 0 : accelBoost ? 1.0 : input.throttle;
 
     const accelWeightBonus = this.hasPassenger ? 1.0 : 1.06;
     let targetAccel = 0;
-    if (input.throttle > 0) {
-      targetAccel = this.accelForce * accelWeightBonus * input.throttle * (tarFactor < 1 ? 0.72 : 1.0);
+    if (effThrottle > 0) {
+      targetAccel = this.accelForce * accelWeightBonus * effThrottle * (tarFactor < 1 ? 0.72 : 1.0);
       if (this.boostTimer > 0) targetAccel *= 1.45;
-    } else if (input.brake > 0) {
+      if (rocketActive) targetAccel *= 1.65;
+      if (accelBoost) targetAccel *= 1.55;
+      if (!this.passiveSuppressed) {
+        if (this.passiveSkill === 'flash') targetAccel *= 1.15;
+        else if (this.passiveSkill === 'godlike_drifter' && this.apexDrifterActive) targetAccel *= 1.35;
+      }
+    } else if (effBrake > 0) {
       if (this.speed > 0.8) {
-        targetAccel = -30.0 * input.brake;
+        targetAccel = -30.0 * effBrake;
       } else {
-        targetAccel = -10.5 * input.brake;
+        targetAccel = -10.5 * effBrake;
       }
     } else {
       targetAccel = -this.speed * 1.15;
@@ -451,7 +585,7 @@ export class SikeKarController {
     }
     this.speed = Math.max(this.reverseSpeed * tarFactor, this.speed);
 
-    if (Math.abs(this.speed) < 0.05 && input.throttle === 0 && input.brake === 0) {
+    if (Math.abs(this.speed) < 0.05 && effThrottle === 0 && effBrake === 0) {
       this.speed = 0;
     }
 
@@ -504,7 +638,7 @@ export class SikeKarController {
         const accelPull = 0.22 * pullMultiplier;
         const rightYawPull =
           (basePull * Math.min(1, speedRatio) +
-            accelPull * input.throttle * (1 - 0.35 * Math.min(1, speedRatio))) *
+            accelPull * effThrottle * (1 - 0.35 * Math.min(1, speedRatio))) *
           dt;
         this.yaw = normalizeAngle(this.yaw - rightYawPull);
       }
@@ -529,25 +663,40 @@ export class SikeKarController {
 
     forwardFromYaw(this.moveYaw, this.tmpFwd);
     this.velocity.copy(this.tmpFwd).multiplyScalar(this.speed).add(this.knockbackVel);
-    this.position.x += this.velocity.x * dt;
-    this.position.z += this.velocity.z * dt;
+    const moveDist = Math.hypot(this.velocity.x, this.velocity.z) * dt;
+    const substeps = Math.min(4, Math.max(1, Math.ceil(moveDist / 0.9)));
+    const subDt = dt / substeps;
+
+    let anyCollided = false;
+    let maxImpactSpeed = 0;
+    for (let s = 0; s < substeps; s++) {
+      this.position.x += this.velocity.x * subDt;
+      this.position.z += this.velocity.z * subDt;
+      const stepCol = world.resolveCircleCollision(this.position, this.velocity, SIKE_KAR_RADIUS);
+      world.enforceFlyoverGuardrails(this.position, this.velocity, SIKE_KAR_RADIUS);
+      if (stepCol.collided) {
+        anyCollided = true;
+        maxImpactSpeed = Math.max(maxImpactSpeed, stepCol.impactSpeed);
+      }
+    }
+
     const kbDecay = Math.exp(-5.5 * dt);
     this.knockbackVel.multiplyScalar(kbDecay);
     if (this.knockbackVel.lengthSq() < 0.04) {
       this.knockbackVel.set(0, 0, 0);
     }
 
-    // Building, Perimeter & Flyover Guardrail Collisions
-    const col = world.resolveCircleCollision(this.position, this.velocity, SIKE_KAR_RADIUS);
-    world.enforceFlyoverGuardrails(this.position, this.velocity, SIKE_KAR_RADIUS);
-    if (col.collided) {
+    if (anyCollided) {
       this.knockbackVel.multiplyScalar(0.25);
       const postSpeed = Math.hypot(this.velocity.x, this.velocity.z);
       if (postSpeed > 0.5) {
         const newMoveYaw = Math.atan2(-this.velocity.x, -this.velocity.z);
         if (Math.abs(normalizeAngle(newMoveYaw - this.moveYaw)) < Math.PI * 0.65) {
           this.moveYaw = newMoveYaw;
-          this.speed = Math.min(postSpeed, this.baseMaxSpeed + this.boostExtraSpeed);
+          this.speed = Math.min(
+            postSpeed,
+            Math.max(this.baseMaxSpeed + this.boostExtraSpeed, activeMaxSpeed),
+          );
         } else {
           this.speed *= 0.4;
         }
@@ -555,14 +704,14 @@ export class SikeKarController {
         this.speed = 0;
       }
 
-      if (col.impactSpeed > 6.5) {
-        const dmg = Math.min(16, (col.impactSpeed - 5.5) * 1.15);
+      if (maxImpactSpeed > 6.5) {
+        const dmg = Math.min(16, (maxImpactSpeed - 5.5) * 1.15);
         if (this.applyDamage(dmg)) {
-          this.sound.playImpact(Math.min(1, col.impactSpeed / 22));
-          callbacks.onImpact?.(Math.min(1, col.impactSpeed / 20), this.position);
+          this.sound.playImpact(Math.min(1, maxImpactSpeed / 22));
+          callbacks.onImpact?.(Math.min(1, maxImpactSpeed / 20), this.position);
         }
       }
-      if (col.impactSpeed > 9.0 && (this.driftCombo > 0 || this.driftComboTimer > 0)) {
+      if (maxImpactSpeed > 9.0 && (this.driftCombo > 0 || this.driftComboTimer > 0)) {
         this.driftCombo = 0;
         this.driftComboTimer = 0;
         this.bus.emit('driftCallout', {
@@ -640,14 +789,14 @@ export class SikeKarController {
         this.repairDwellTimer = 0;
         this.repairCooldown = 15.0;
         this.sound.playPickup();
-        this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
+        this.emitHealthChanged();
         this.bus.emit('repairProgress', { active: false, progress: 0 });
         this.bus.emit('floatingText', {
           worldPos: this.position.clone().add(new THREE.Vector3(0, 2.0, 0)),
           text: `+${healed} FULL REPAIR`,
           kind: 'heal',
         });
-        this.bus.emit('popup', { text: 'REPAIRED TO 100% HP!', tone: 'heal' });
+        this.bus.emit('popup', { text: 'REPAIRED TO FULL HP!', tone: 'heal' });
       }
     } else if (this.repairDwellTimer > 0) {
       this.repairDwellTimer = 0;
@@ -719,7 +868,11 @@ export class SikeKarController {
         isDrifting: true,
         charge: this.driftCharge,
         tier,
-        boostActive: this.boostTimer > 0,
+        boostActive:
+          this.boostTimer > 0 ||
+          this.rocketTimer > 0 ||
+          this.accelerateActive ||
+          this.apexDrifterActive,
       });
 
       const activeMult = 1 + Math.min(8, Math.max(0, this.driftCombo)) * 0.25;
@@ -785,7 +938,11 @@ export class SikeKarController {
         isDrifting: false,
         charge: 0,
         tier: 0,
-        boostActive: this.boostTimer > 0,
+        boostActive:
+          this.boostTimer > 0 ||
+          this.rocketTimer > 0 ||
+          this.accelerateActive ||
+          this.apexDrifterActive,
       });
     }
 
@@ -818,6 +975,9 @@ export class SikeKarController {
         if (rank.tier >= 3) {
           callbacks.onBigDrift?.(rank.tier);
         }
+        if (rank.tier === 4 || this.driftRankTier === 4) {
+          callbacks.onGodlikeDriftExit?.();
+        }
       } else {
         this.bus.emit('popup', { text: `DRIFT +${scoreEarned}`, tone: 'gold' });
         this.bus.emit('driftCallout', {
@@ -844,7 +1004,13 @@ export class SikeKarController {
       const superTier = this.driftCharge >= 85;
       this.boostTimer = superTier ? 1.55 : 0.95;
       this.boostPower = superTier ? this.boostExtraSpeed * 1.2 : this.boostExtraSpeed;
-      this.speed = Math.max(this.speed, this.baseMaxSpeed + this.boostPower * 0.7);
+      const spdMult =
+        !this.passiveSuppressed && this.passiveSkill === 'brute'
+          ? 0.75
+          : !this.passiveSuppressed && this.passiveSkill === 'flash'
+            ? 1.25
+            : 1.0;
+      this.speed = Math.max(this.speed, (this.baseMaxSpeed + this.boostPower * 0.7) * spdMult);
       this.sound.playBoost(superTier);
       this.bus.emit('popup', {
         text: superTier ? 'SUPER SIKE BOOST!' : 'MINI BOOST!',
@@ -902,18 +1068,38 @@ export class SikeKarController {
         pk.group.visible = false;
         pk.respawnTimer = i === 0 ? 8.0 : 12.0;
 
+        const healAmt = this.passiveSkill === 'brute' ? 12.5 : 25;
         const prev = this.health;
-        this.health = Math.min(this.maxHealth, this.health + 25);
-        const gained = Math.round(this.health - prev);
+        this.health = Math.min(this.maxHealth, this.health + healAmt);
+        const gained = Math.round((this.health - prev) * 10) / 10;
+        const isAccel = this.passiveSkill === 'accelerate';
+        const passive = isPassiveSkill(this.passiveSkill);
         this.sound.playPickup();
-        this.bus.emit('healthChanged', { health: this.health, maxHealth: this.maxHealth });
+        this.emitHealthChanged();
         this.bus.emit('scoreChanged', { score: 0, delta: 150 });
         this.bus.emit('floatingText', {
           worldPos: this.position.clone().add(new THREE.Vector3(0, 1.9, 0)),
-          text: gained > 0 ? `+${gained} HP · -40% CD` : `-40% CD`,
+          text: isAccel
+            ? gained > 0
+              ? `+${gained} HP · +40% GAS`
+              : '+40% GAS'
+            : gained > 0
+              ? passive
+                ? `+${gained} HP`
+                : `+${gained} HP · -40% CD`
+              : passive
+                ? 'FULL HP'
+                : `-40% CD`,
           kind: 'heal',
         });
-        this.bus.emit('popup', { text: 'LAPHET YAY! +25 HP · -40% CD', tone: 'heal' });
+        this.bus.emit('popup', {
+          text: isAccel
+            ? 'LAPHET YAY! +25 HP · +40% GAS'
+            : passive
+              ? `LAPHET YAY! +${healAmt} HP`
+              : 'LAPHET YAY! +25 HP · -40% CD',
+          tone: 'heal',
+        });
         callbacks.onLaphetYayCollected?.();
       }
     }

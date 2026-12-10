@@ -318,6 +318,11 @@ export class RemotePlayerManager {
     return rival.pos;
   }
 
+  isRivalVisible(id: string): boolean {
+    const rival = this.rivals.get(id);
+    return Boolean(rival && !rival.invisible);
+  }
+
   getRadarMarkers(): RivalRadarMarker[] {
     const out: RivalRadarMarker[] = [];
     for (const rival of this.rivals.values()) {

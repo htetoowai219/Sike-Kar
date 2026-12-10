@@ -19,10 +19,22 @@ import { SoundEngine } from '../audio/SoundEngine';
 interface RoadItemCrate {
   crateId: number;
   group: THREE.Group;
+  coinGroup: THREE.Group;
+  rimMesh: THREE.Mesh;
+  frontFace: THREE.Mesh;
+  backFace: THREE.Mesh;
+  ringMesh: THREE.Mesh;
+  spinPhase: number;
   pos: THREE.Vector3;
   itemId: ItemId;
   active: boolean;
   respawnTimer: number;
+}
+
+interface CachedCoinMaterials {
+  rimMat: THREE.MeshStandardMaterial;
+  faceMat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
 }
 
 interface ActiveSpikeStrip {
@@ -33,17 +45,14 @@ interface ActiveSpikeStrip {
 }
 
 interface ActiveBarrel {
-  mesh: THREE.Mesh;
+  group: THREE.Group;
+  cylinder: THREE.Mesh;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  vy: number;
+  hopCooldown: number;
+  radius: number;
   life: number;
-}
-
-interface ActiveFirecracker {
-  mesh: THREE.Mesh;
-  x: number;
-  z: number;
-  fuseTimer: number;
 }
 
 interface ActivePulseRing {
@@ -52,26 +61,36 @@ interface ActivePulseRing {
   maxLife: number;
 }
 
-interface ActiveFirecrackerBarrage {
-  remaining: number;
-  accum: number;
-  getPose: () => { x: number; y: number; z: number; yaw: number } | null;
-}
-
 const SOLO_ACTIVE_CRATE_COUNT = 8;
 
 export class ItemManager {
   private readonly crates: RoadItemCrate[] = [];
   private readonly spikes: ActiveSpikeStrip[] = [];
   private readonly barrels: ActiveBarrel[] = [];
-  private readonly firecrackers: ActiveFirecracker[] = [];
   private readonly pulseRings: ActivePulseRing[] = [];
-  private readonly activeBarrages: ActiveFirecrackerBarrage[] = [];
+  private readonly textureLoader = new THREE.TextureLoader();
+  private readonly coinMaterials = new Map<ItemId, CachedCoinMaterials>();
+  private readonly coinRimGeo: THREE.CylinderGeometry;
+  private readonly coinFaceGeo = new THREE.CircleGeometry(0.58, 24);
+  private readonly groundRingGeo = new THREE.RingGeometry(0.8, 1.08, 24);
+  private readonly spikeBarGeo = new THREE.BoxGeometry(3.4, 0.14, 0.55);
+  private readonly spikeBarMat = new THREE.MeshStandardMaterial({ color: 0xe5a93b, metalness: 0.6 });
+  private readonly spikeConeGeo = new THREE.ConeGeometry(0.11, 0.34, 4);
+  private readonly spikeSteelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9 });
+  private readonly barrelBodyGeo = new THREE.CylinderGeometry(0.55, 0.55, 1.35, 14);
+  private readonly barrelBodyMat = new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.45 });
+  private readonly barrelHoopGeo = new THREE.CylinderGeometry(0.575, 0.575, 0.11, 14);
+  private readonly barrelHoopMat = new THREE.MeshStandardMaterial({
+    color: 0x262626,
+    metalness: 0.75,
+    roughness: 0.35,
+  });
+  private readonly barrelStripeGeo = new THREE.BoxGeometry(1.14, 0.48, 0.18);
+  private readonly barrelStripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
+  private readonly jammerRingGeo = new THREE.RingGeometry(0.8, 2.2, 36);
 
   private equippedItem: ItemId | null = null;
   private ammo = 0;
-  private rareSpawnedInSurvival = false;
-  private mode: GameMode = 'infinite';
   private elapsed = 0;
   private multiplayerMode = false;
   private readonly mpClaimSentIds = new Set<number>();
@@ -85,7 +104,42 @@ export class ItemManager {
     private readonly fx: EffectsManager,
     private readonly sound: SoundEngine,
   ) {
+    this.coinRimGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.14, 24);
+    this.coinRimGeo.rotateX(Math.PI / 2);
     this.buildItemCrates();
+  }
+
+  private getOrCreateCoinMaterials(itemId: ItemId): CachedCoinMaterials {
+    const existing = this.coinMaterials.get(itemId);
+    if (existing) return existing;
+
+    const col = this.colorForItem(itemId);
+    const tex = this.textureLoader.load(ITEMS_CATALOG[itemId].icon);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+
+    const cached: CachedCoinMaterials = {
+      rimMat: new THREE.MeshStandardMaterial({
+        color: col,
+        emissive: col,
+        emissiveIntensity: 0.42,
+        metalness: 0.55,
+        roughness: 0.28,
+      }),
+      faceMat: new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        alphaTest: 0.08,
+      }),
+      ringMat: new THREE.MeshBasicMaterial({
+        color: col,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.62,
+      }),
+    };
+    this.coinMaterials.set(itemId, cached);
+    return cached;
   }
 
   private colorForItem(id: ItemId): number {
@@ -96,19 +150,16 @@ export class ItemManager {
         return 0xd93829;
       case 'jammer':
         return 0x38bdf8;
-      case 'firecrackers':
-        return 0xff4938;
+      case 'rocket':
+        return 0xff6b2b;
     }
   }
 
   private rollRandomItemId(): ItemId {
     const r = Math.random();
-    if (r < 0.08 && !(this.mode === 'survival' && this.rareSpawnedInSurvival)) {
-      if (this.mode === 'survival') this.rareSpawnedInSurvival = true;
-      return 'firecrackers';
-    }
-    if (r < 0.42) return 'spikes';
-    if (r < 0.74) return 'barrel';
+    if (r < 0.14) return 'rocket';
+    if (r < 0.45) return 'spikes';
+    if (r < 0.76) return 'barrel';
     return 'jammer';
   }
 
@@ -116,41 +167,43 @@ export class ItemManager {
     for (let i = 0; i < ITEM_CRATE_SPOTS.length; i++) {
       const [cx, cz] = ITEM_CRATE_SPOTS[i];
       const itemId: ItemId = i === 0 ? 'spikes' : i === 1 ? 'barrel' : i === 2 ? 'jammer' : this.rollRandomItemId();
+      const mats = this.getOrCreateCoinMaterials(itemId);
+
       const g = new THREE.Group();
       g.position.set(cx, 0, cz);
 
-      const core = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.65, 0),
-        new THREE.MeshStandardMaterial({
-          color: this.colorForItem(itemId),
-          emissive: this.colorForItem(itemId),
-          emissiveIntensity: 0.65,
-          roughness: 0.25,
-        }),
-      );
-      core.position.y = 1.05;
+      const coinGroup = new THREE.Group();
+      coinGroup.position.y = 1.08;
 
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.8, 1.05, 18),
-        new THREE.MeshBasicMaterial({
-          color: 0xffe07d,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.65,
-        }),
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.04;
+      const rimMesh = new THREE.Mesh(this.coinRimGeo, mats.rimMat);
+      const frontFace = new THREE.Mesh(this.coinFaceGeo, mats.faceMat);
+      frontFace.position.z = 0.075;
+      const backFace = new THREE.Mesh(this.coinFaceGeo, mats.faceMat);
+      backFace.position.z = -0.075;
+      backFace.rotation.y = Math.PI;
+      coinGroup.add(rimMesh, frontFace, backFace);
 
-      g.add(core, ring);
+      const ringMesh = new THREE.Mesh(this.groundRingGeo, mats.ringMat);
+      ringMesh.rotation.x = -Math.PI / 2;
+      ringMesh.position.y = 0.04;
+
+      g.add(coinGroup, ringMesh);
+      const initialActive = i < SOLO_ACTIVE_CRATE_COUNT;
+      g.visible = initialActive;
       this.scene.add(g);
 
       this.crates.push({
         crateId: i,
         group: g,
+        coinGroup,
+        rimMesh,
+        frontFace,
+        backFace,
+        ringMesh,
+        spinPhase: i * 0.7,
         pos: new THREE.Vector3(cx, 0, cz),
         itemId,
-        active: i < SOLO_ACTIVE_CRATE_COUNT,
+        active: initialActive,
         respawnTimer: 0,
       });
     }
@@ -159,30 +212,37 @@ export class ItemManager {
   private clearActiveEffects(): void {
     for (const s of this.spikes) this.scene.remove(s.mesh);
     this.spikes.length = 0;
-    for (const b of this.barrels) this.scene.remove(b.mesh);
+    for (const b of this.barrels) this.scene.remove(b.group);
     this.barrels.length = 0;
-    for (const f of this.firecrackers) this.scene.remove(f.mesh);
-    this.firecrackers.length = 0;
-    for (const p of this.pulseRings) this.scene.remove(p.mesh);
+    for (const p of this.pulseRings) {
+      this.scene.remove(p.mesh);
+      (p.mesh.material as THREE.Material).dispose();
+    }
     this.pulseRings.length = 0;
-    this.activeBarrages.length = 0;
+  }
+
+  getActiveCrateMarkers(): { x: number; z: number; itemId: ItemId }[] {
+    const out: { x: number; z: number; itemId: ItemId }[] = [];
+    for (const c of this.crates) {
+      if (!c.active) continue;
+      out.push({ x: c.pos.x, z: c.pos.z, itemId: c.itemId });
+    }
+    return out;
   }
 
   private applyCrateVisual(crate: RoadItemCrate, itemId: ItemId): void {
     crate.itemId = itemId;
-    const core = crate.group.children[0] as THREE.Mesh;
-    const mat = core.material as THREE.MeshStandardMaterial;
-    const col = this.colorForItem(itemId);
-    mat.color.setHex(col);
-    mat.emissive.setHex(col);
+    const mats = this.getOrCreateCoinMaterials(itemId);
+    crate.rimMesh.material = mats.rimMat;
+    crate.frontFace.material = mats.faceMat;
+    crate.backFace.material = mats.faceMat;
+    crate.ringMesh.material = mats.ringMat;
   }
 
-  reset(mode: GameMode): void {
+  reset(_mode: GameMode): void {
     this.multiplayerMode = false;
-    this.mode = mode;
     this.equippedItem = null;
     this.ammo = 0;
-    this.rareSpawnedInSurvival = false;
     this.mpClaimSentIds.clear();
     this.mpPendingUse = false;
     this.clearActiveEffects();
@@ -248,16 +308,6 @@ export class ItemManager {
     this.mpClaimSentIds.clear();
   }
 
-  clearMpInventoryOnWreck(): void {
-    this.mpPendingUse = false;
-    this.mpClaimSentIds.clear();
-    if (this.equippedItem !== null || this.ammo > 0) {
-      this.equippedItem = null;
-      this.ammo = 0;
-      this.emitHud();
-    }
-  }
-
   setCratesVisible(visible: boolean): void {
     for (let i = 0; i < this.crates.length; i++) {
       const c = this.crates[i];
@@ -296,7 +346,6 @@ export class ItemManager {
     player: SikeKarController,
     onCameraTrauma: (amount: number) => void,
     isLocalOrigin: boolean,
-    getOriginPose: (() => { x: number; y: number; z: number; yaw: number } | null) | null,
   ): void {
     const nearLocal =
       isLocalOrigin || Math.hypot(x - player.position.x, z - player.position.z) <= 28;
@@ -308,10 +357,10 @@ export class ItemManager {
       yaw,
       world,
       null,
+      isLocalOrigin ? player : null,
       onCameraTrauma,
       isLocalOrigin,
       nearLocal,
-      getOriginPose ?? (() => ({ x, y, z, yaw })),
     );
   }
 
@@ -323,10 +372,10 @@ export class ItemManager {
     originYaw: number,
     world: TownWorld,
     police: PoliceManager | null,
+    localPlayer: SikeKarController | null,
     onCameraTrauma: (amount: number) => void,
     announcePopup: boolean,
     triggerTrauma: boolean,
-    barragePoseFn: () => { x: number; y: number; z: number; yaw: number } | null,
   ): void {
     forwardFromYaw(originYaw, this.tmpFwd);
 
@@ -339,21 +388,18 @@ export class ItemManager {
         g.position.set(sx, spikeGroundY + 0.06, sz);
         g.rotation.y = originYaw;
 
-        const bar = new THREE.Mesh(
-          new THREE.BoxGeometry(3.4, 0.14, 0.55),
-          new THREE.MeshStandardMaterial({ color: 0xe5a93b, metalness: 0.6 }),
-        );
+        const bar = new THREE.Mesh(this.spikeBarGeo, this.spikeBarMat);
         g.add(bar);
-        const coneGeo = new THREE.ConeGeometry(0.11, 0.34, 4);
-        const steelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9 });
         for (let k = -1.4; k <= 1.4; k += 0.46) {
-          const sp = new THREE.Mesh(coneGeo, steelMat);
+          const sp = new THREE.Mesh(this.spikeConeGeo, this.spikeSteelMat);
           sp.position.set(k, 0.18, 0);
           g.add(sp);
         }
         this.scene.add(g);
         this.spikes.push({ mesh: g, x: sx, z: sz, life: 20.0 });
-        this.sound.playItemThrow();
+        if (triggerTrauma) {
+          this.sound.playItemThrow();
+        }
         if (announcePopup) {
           this.bus.emit('popup', { text: 'SPIKES DEPLOYED!', tone: 'gold' });
         }
@@ -361,32 +407,51 @@ export class ItemManager {
       }
 
       case 'barrel': {
-        const mesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.55, 0.55, 1.05, 12),
-          new THREE.MeshStandardMaterial({ color: 0xd93829, roughness: 0.45 }),
-        );
-        mesh.rotation.z = Math.PI / 2;
+        const radius = 0.55;
+        const barrelGroup = new THREE.Group();
+        const cylinder = new THREE.Mesh(this.barrelBodyGeo, this.barrelBodyMat);
+        cylinder.rotation.z = Math.PI / 2;
+        cylinder.castShadow = true;
+
+        // Steel hoops & dark hazard ribs so rolling rotation is clearly readable
+        for (const offset of [-0.42, 0.42]) {
+          const hoop = new THREE.Mesh(this.barrelHoopGeo, this.barrelHoopMat);
+          hoop.position.y = offset;
+          cylinder.add(hoop);
+        }
+        const stripe = new THREE.Mesh(this.barrelStripeGeo, this.barrelStripeMat);
+        cylinder.add(stripe);
+
+        barrelGroup.add(cylinder);
+
         const bx = originX - this.tmpFwd.x * 2.0;
         const bz = originZ - this.tmpFwd.z * 2.0;
         const bGroundY = world.getSurfaceHeight(bx, bz, originY);
-        const pos = new THREE.Vector3(bx, bGroundY + 0.55, bz);
-        mesh.position.copy(pos);
-        mesh.castShadow = true;
-        this.scene.add(mesh);
+        const pos = new THREE.Vector3(bx, bGroundY + 0.85, bz);
+        const vel = this.tmpFwd.clone().multiplyScalar(-19.5);
+        barrelGroup.position.copy(pos);
+        barrelGroup.rotation.y = Math.atan2(vel.x, vel.z);
+        this.scene.add(barrelGroup);
 
         this.barrels.push({
-          mesh,
+          group: barrelGroup,
+          cylinder,
           pos,
-          vel: this.tmpFwd.clone().multiplyScalar(-19.5),
+          vel,
+          vy: 2.6,
+          hopCooldown: 0.28 + Math.random() * 0.3,
+          radius,
           life: 4.5,
         });
-        this.sound.playItemThrow();
+        if (triggerTrauma) {
+          this.sound.playItemThrow();
+        }
         break;
       }
 
       case 'jammer': {
         const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.8, 2.2, 36),
+          this.jammerRingGeo,
           new THREE.MeshBasicMaterial({
             color: 0x38bdf8,
             side: THREE.DoubleSide,
@@ -399,8 +464,8 @@ export class ItemManager {
         this.scene.add(ring);
         this.pulseRings.push({ mesh: ring, life: 0.45, maxLife: 0.45 });
 
-        this.sound.playEmpJammer();
         if (triggerTrauma) {
+          this.sound.playEmpJammer();
           onCameraTrauma(0.32);
         }
 
@@ -427,15 +492,22 @@ export class ItemManager {
         break;
       }
 
-      case 'firecrackers': {
-        this.activeBarrages.push({
-          remaining: 3.2,
-          accum: 0,
-          getPose: barragePoseFn,
-        });
-        this.sound.playBoost(true);
-        if (announcePopup) {
-          this.bus.emit('popup', { text: 'FIRECRACKER BARRAGE!', tone: 'danger' });
+      case 'rocket': {
+        if (localPlayer) {
+          localPlayer.activateRocket(5.0);
+          this.fx.spawnBoostBurst(localPlayer.position, true);
+          this.sound.playBoost(true);
+          if (triggerTrauma) {
+            onCameraTrauma(0.28);
+          }
+          if (announcePopup) {
+            this.bus.emit('popup', { text: 'ROCKET BOOST! NO BRAKES!', tone: 'gold' });
+          }
+        } else {
+          this.fx.spawnBoostBurst(new THREE.Vector3(originX, originY + 0.5, originZ), true);
+          if (triggerTrauma) {
+            this.sound.playBoost(true);
+          }
         }
         break;
       }
@@ -468,15 +540,10 @@ export class ItemManager {
       player.yaw,
       world,
       police,
+      player,
       onCameraTrauma,
       true,
       true,
-      () => ({
-        x: player.position.x,
-        y: player.position.y,
-        z: player.position.z,
-        yaw: player.yaw,
-      }),
     );
 
     if (this.ammo <= 0) {
@@ -499,11 +566,8 @@ export class ItemManager {
 
     for (const c of this.crates) {
       if (!c.active) continue;
-      const core = c.group.children[0];
-      if (core) {
-        core.rotation.y = this.elapsed * 2.4;
-        core.position.y = 1.05 + Math.sin(this.elapsed * 3.8) * 0.15;
-      }
+      c.coinGroup.rotation.y = this.elapsed * 1.15 + c.spinPhase;
+      c.coinGroup.position.y = 1.08 + Math.sin(this.elapsed * 2.6 + c.spinPhase) * 0.14;
       if (isRespawning) continue;
 
       const inRange =
@@ -535,11 +599,8 @@ export class ItemManager {
       if (i >= SOLO_ACTIVE_CRATE_COUNT) continue;
       const c = this.crates[i];
       if (c.active) {
-        const core = c.group.children[0];
-        if (core) {
-          core.rotation.y = this.elapsed * 2.4;
-          core.position.y = 1.05 + Math.sin(this.elapsed * 3.8) * 0.15;
-        }
+        c.coinGroup.rotation.y = this.elapsed * 1.15 + c.spinPhase;
+        c.coinGroup.position.y = 1.08 + Math.sin(this.elapsed * 2.6 + c.spinPhase) * 0.14;
         if (
           Math.abs(player.position.y - c.pos.y) < 1.8 &&
           Math.hypot(player.position.x - c.pos.x, player.position.z - c.pos.z) <
@@ -600,16 +661,38 @@ export class ItemManager {
       }
     }
 
-    // 3. Active Rolling Barrels
+    // 3. Active Rolling Barrels (horizontal rolling + gravity bounce + small road hops)
     for (let i = this.barrels.length - 1; i >= 0; i--) {
       const b = this.barrels[i];
       b.life -= dt;
       b.pos.x += b.vel.x * dt;
       b.pos.z += b.vel.z * dt;
-      b.pos.y = world.getSurfaceHeight(b.pos.x, b.pos.z, b.pos.y) + 0.55;
       world.resolveCircleCollision(b.pos, b.vel, 0.65);
-      b.mesh.position.copy(b.pos);
-      b.mesh.rotation.x += 14 * dt;
+
+      const groundY = world.getSurfaceHeight(b.pos.x, b.pos.z, b.pos.y);
+      const minCenterY = groundY + b.radius;
+      b.vy -= 22 * dt;
+      b.pos.y += b.vy * dt;
+      if (b.pos.y <= minCenterY) {
+        b.pos.y = minCenterY;
+        if (b.vy < -2.2) {
+          b.vy = -b.vy * 0.42;
+        } else {
+          b.vy = 0;
+          b.hopCooldown -= dt;
+          if (b.hopCooldown <= 0) {
+            b.vy = 2.4 + Math.random() * 1.8;
+            b.hopCooldown = 0.35 + Math.random() * 0.45;
+          }
+        }
+      }
+
+      const horizSpeed = Math.hypot(b.vel.x, b.vel.z);
+      b.group.position.copy(b.pos);
+      if (horizSpeed > 0.1) {
+        b.group.rotation.y = Math.atan2(b.vel.x, b.vel.z);
+      }
+      b.cylinder.rotation.x += (horizSpeed / b.radius) * dt;
 
       let hitCop = false;
       for (const cop of police.units) {
@@ -626,69 +709,18 @@ export class ItemManager {
         }
       }
       if (hitCop || b.life <= 0) {
-        this.scene.remove(b.mesh);
+        this.scene.remove(b.group);
         this.barrels.splice(i, 1);
       }
     }
 
-    // 4. Firecracker Barrages spawning & detonations
-    for (let i = this.activeBarrages.length - 1; i >= 0; i--) {
-      const barrage = this.activeBarrages[i];
-      barrage.remaining -= dt;
-      barrage.accum += dt;
-      if (barrage.accum >= 0.32) {
-        barrage.accum = 0;
-        const origin = barrage.getPose();
-        if (origin) {
-          forwardFromYaw(origin.yaw, this.tmpFwd);
-          const fx = origin.x - this.tmpFwd.x * 2.1 + (Math.random() - 0.5) * 1.4;
-          const fz = origin.z - this.tmpFwd.z * 2.1 + (Math.random() - 0.5) * 1.4;
-          const mesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.28, 0.28, 0.5, 8),
-            new THREE.MeshStandardMaterial({
-              color: 0xd93829,
-              emissive: 0xff9900,
-              emissiveIntensity: 0.9,
-            }),
-          );
-          const fy = world.getSurfaceHeight(fx, fz, origin.y) + 0.25;
-          mesh.position.set(fx, fy, fz);
-          this.scene.add(mesh);
-          this.firecrackers.push({ mesh, x: fx, z: fz, fuseTimer: 0.45 });
-        }
-      }
-      if (barrage.remaining <= 0) {
-        this.activeBarrages.splice(i, 1);
-      }
-    }
-
-    for (let i = this.firecrackers.length - 1; i >= 0; i--) {
-      const f = this.firecrackers[i];
-      f.fuseTimer -= dt;
-      f.mesh.rotation.y += 12 * dt;
-      if (f.fuseTimer <= 0) {
-        this.fx.spawnImpactBurst(new THREE.Vector3(f.x, 0.5, f.z), 14);
-        this.sound.playFirecrackerPop();
-        onCameraTrauma(0.16);
-        if (!this.multiplayerMode) {
-          for (const cop of police.units) {
-            if (cop.destroyed) continue;
-            if (Math.hypot(cop.pos.x - f.x, cop.pos.z - f.z) < 6.8) {
-              police.damageCop(cop, 100, onCameraTrauma);
-            }
-          }
-        }
-        this.scene.remove(f.mesh);
-        this.firecrackers.splice(i, 1);
-      }
-    }
-
-    // 5. Jammer EMP expanding rings
+    // 4. Jammer EMP expanding rings
     for (let i = this.pulseRings.length - 1; i >= 0; i--) {
       const r = this.pulseRings[i];
       r.life -= dt;
       if (r.life <= 0) {
         this.scene.remove(r.mesh);
+        (r.mesh.material as THREE.Material).dispose();
         this.pulseRings.splice(i, 1);
       } else {
         const prog = 1 - r.life / r.maxLife;

@@ -43,6 +43,114 @@ export const PAGODA_COLLISION_RADIUS = 14.2;
 export const AVENUE_COORDS = [-144, -96, -48, 0, 48, 96, 144] as const;
 export const AVENUE_HALF_WIDTH = 7.0;
 
+export type RoadBlockerSpanAxis = 'x' | 'z';
+
+export interface RoadBlockerPlacement {
+  x: number;
+  z: number;
+  spanAxis: RoadBlockerSpanAxis;
+  aabb: TownAABB;
+}
+
+export const ROAD_BLOCKER_HALF_SPAN = 7.2;
+export const ROAD_BLOCKER_HALF_THICKNESS = 1.2;
+export const ROAD_BLOCKER_HEIGHT = 12.0;
+export const ROAD_BLOCKER_DURATION_SEC = 5.0;
+export const ROAD_BLOCKER_MAX_ACTIVE = 12;
+
+/** Builds a jump-proof solid wall AABB centered at `(x, z)` spanning an avenue lane. */
+export function buildRoadBlockerAABB(
+  x: number,
+  z: number,
+  spanAxis: RoadBlockerSpanAxis,
+): TownAABB {
+  const halfX = spanAxis === 'x' ? ROAD_BLOCKER_HALF_SPAN : ROAD_BLOCKER_HALF_THICKNESS;
+  const halfZ = spanAxis === 'z' ? ROAD_BLOCKER_HALF_SPAN : ROAD_BLOCKER_HALF_THICKNESS;
+  return {
+    minX: x - halfX,
+    maxX: x + halfX,
+    minZ: z - halfZ,
+    maxZ: z + halfZ,
+    height: ROAD_BLOCKER_HEIGHT,
+    kind: 'wall',
+  };
+}
+
+/**
+ * Snaps arbitrary world `(wx, wz)` coordinates to the nearest valid avenue lane for Road Blocker,
+ * excluding out-of-bounds areas, the central Pagoda plaza, and static landmark structures.
+ */
+export function snapWorldPointToRoadBlocker(
+  wx: number,
+  wz: number,
+  maxSnapDist = 20,
+  preferredAxis?: RoadBlockerSpanAxis,
+): RoadBlockerPlacement | null {
+  if (
+    !Number.isFinite(wx) ||
+    !Number.isFinite(wz) ||
+    Math.abs(wx) > TOWN_WORLD_HALF_SIZE ||
+    Math.abs(wz) > TOWN_WORLD_HALF_SIZE
+  ) {
+    return null;
+  }
+
+  let bestAx: number = AVENUE_COORDS[0];
+  let bestDx = Infinity;
+  for (const ax of AVENUE_COORDS) {
+    const d = Math.abs(wx - ax);
+    if (d < bestDx) {
+      bestDx = d;
+      bestAx = ax;
+    }
+  }
+
+  let bestAz: number = AVENUE_COORDS[0];
+  let bestDz = Infinity;
+  for (const az of AVENUE_COORDS) {
+    const d = Math.abs(wz - az);
+    if (d < bestDz) {
+      bestDz = d;
+      bestAz = az;
+    }
+  }
+
+  if (Math.min(bestDx, bestDz) > maxSnapDist) {
+    return null;
+  }
+
+  let x: number;
+  let z: number;
+  let spanAxis: RoadBlockerSpanAxis;
+  const useX =
+    Math.abs(bestDx - bestDz) < 1e-4 && preferredAxis
+      ? preferredAxis === 'x'
+      : bestDx <= bestDz;
+  if (useX) {
+    x = bestAx;
+    z = Math.max(-196, Math.min(196, wz));
+    spanAxis = 'x';
+  } else {
+    z = bestAz;
+    x = Math.max(-196, Math.min(196, wx));
+    spanAxis = 'z';
+  }
+
+  // Reject central Pagoda plaza and static road-end landmarks
+  if (Math.hypot(x, z) < 19.2) return null;
+  if (Math.abs(x) < 15 && z < -152 && z > -176) return null;
+  if (Math.abs(z) < 6 && x < -150 && x > -166) return null;
+
+  const rx = Math.round(x * 100) / 100;
+  const rz = Math.round(z * 100) / 100;
+  return {
+    x: rx,
+    z: rz,
+    spanAxis,
+    aabb: buildRoadBlockerAABB(rx, rz, spanAxis),
+  };
+}
+
 export const POLICE_STATION_SPAWN: Readonly<TownVec3> = { x: 0, y: 0, z: -140 };
 
 export const TOWN_MAIN_AVENUE_SPAWNS: readonly TownVec3[] = [
@@ -281,6 +389,7 @@ export function resolveTownCircleCollision(
   pos: TownVec3,
   vel: TownVec3,
   radius: number,
+  extraColliders?: readonly TownBox2D[],
 ): TownCollisionResult {
   let collided = false;
   let maxImpact = 0;
@@ -342,7 +451,7 @@ export function resolveTownCircleCollision(
     outNZ = nz;
   }
 
-  for (const box of colliders) {
+  const resolveBox = (box: TownBox2D) => {
     const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
     const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
     const dx = pos.x - closestX;
@@ -393,6 +502,15 @@ export function resolveTownCircleCollision(
       outNX = nx;
       outNZ = nz;
     }
+  };
+
+  for (const box of colliders) {
+    resolveBox(box);
+  }
+  if (extraColliders) {
+    for (const box of extraColliders) {
+      resolveBox(box);
+    }
   }
 
   return { collided, impactSpeed: maxImpact, normalX: outNX, normalZ: outNZ };
@@ -405,6 +523,7 @@ export function hasTownLineOfSight(
   bx: number,
   bz: number,
   pad = 0.8,
+  extraColliders?: readonly TownBox2D[],
 ): boolean {
   const dx = bx - ax;
   const dz = bz - az;
@@ -418,7 +537,7 @@ export function hasTownLineOfSight(
     return false;
   }
 
-  for (const b of colliders) {
+  const blocksSegment = (b: TownBox2D): boolean => {
     const minX = b.minX - pad;
     const maxX = b.maxX + pad;
     const minZ = b.minZ - pad;
@@ -428,7 +547,7 @@ export function hasTownLineOfSight(
     let tMax = 1;
 
     if (Math.abs(dx) < 1e-6) {
-      if (ax < minX || ax > maxX) continue;
+      if (ax < minX || ax > maxX) return false;
     } else {
       const inv = 1 / dx;
       let t1 = (minX - ax) * inv;
@@ -436,11 +555,11 @@ export function hasTownLineOfSight(
       if (t1 > t2) [t1, t2] = [t2, t1];
       tMin = Math.max(tMin, t1);
       tMax = Math.min(tMax, t2);
-      if (tMin > tMax) continue;
+      if (tMin > tMax) return false;
     }
 
     if (Math.abs(dz) < 1e-6) {
-      if (az < minZ || az > maxZ) continue;
+      if (az < minZ || az > maxZ) return false;
     } else {
       const inv = 1 / dz;
       let t1 = (minZ - az) * inv;
@@ -448,10 +567,19 @@ export function hasTownLineOfSight(
       if (t1 > t2) [t1, t2] = [t2, t1];
       tMin = Math.max(tMin, t1);
       tMax = Math.min(tMax, t2);
-      if (tMin > tMax) continue;
+      if (tMin > tMax) return false;
     }
 
-    return false;
+    return true;
+  };
+
+  for (const b of colliders) {
+    if (blocksSegment(b)) return false;
+  }
+  if (extraColliders) {
+    for (const b of extraColliders) {
+      if (blocksSegment(b)) return false;
+    }
   }
   return true;
 }

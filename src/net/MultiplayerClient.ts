@@ -35,6 +35,7 @@ export interface MultiplayerClientHandlers {
   onItemUsed?: (msg: Extract<ServerMessage, { type: 'item_used' }>) => void;
   onSkillUsed?: (msg: Extract<ServerMessage, { type: 'skill_used' }>) => void;
   onTarSpawned?: (msg: Extract<ServerMessage, { type: 'tar_spawned' }>) => void;
+  onRoadBlockerSpawned?: (msg: Extract<ServerMessage, { type: 'road_blocker_spawned' }>) => void;
   onPlayerHit?: (msg: Extract<ServerMessage, { type: 'player_hit' }>) => void;
   onPlayerBusted?: (msg: Extract<ServerMessage, { type: 'player_busted' }>) => void;
   onPoliceEvent?: (msg: Extract<ServerMessage, { type: 'police_event' }>) => void;
@@ -299,6 +300,9 @@ export class MultiplayerClient {
         break;
       case 'tar_spawned':
         this.handlers.onTarSpawned?.(msg);
+        break;
+      case 'road_blocker_spawned':
+        this.handlers.onRoadBlockerSpawned?.(msg);
         break;
       case 'player_hit':
         this.handlers.onPlayerHit?.(msg);

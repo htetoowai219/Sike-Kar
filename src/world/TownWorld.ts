@@ -3,7 +3,14 @@ import { AABB, RoadNode, WORLD_HALF_SIZE, normalizeAngle } from '../types';
 import {
   AVENUE_COORDS as SHARED_AVENUE_COORDS,
   AVENUE_HALF_WIDTH as SHARED_AVENUE_HALF_WIDTH,
+  ROAD_BLOCKER_DURATION_SEC,
+  ROAD_BLOCKER_HALF_SPAN,
+  ROAD_BLOCKER_HALF_THICKNESS,
+  ROAD_BLOCKER_MAX_ACTIVE,
+  RoadBlockerSpanAxis,
   TOWN_BLOCK_SPANS,
+  TownAABB,
+  buildRoadBlockerAABB,
   enforceTownFlyoverGuardrails,
   findNearestTownRoadNode,
   generateTownRoadNodes,
@@ -80,6 +87,21 @@ export interface TarPuddle {
   ownerGraceTimer: number;
 }
 
+export interface RoadBlockerMarker {
+  x: number;
+  z: number;
+  spanAxis: RoadBlockerSpanAxis;
+  life: number;
+  maxLife: number;
+}
+
+interface ActiveRoadBlocker extends RoadBlockerMarker {
+  group: THREE.Group;
+  aabb: TownAABB;
+  beaconMats: THREE.MeshStandardMaterial[];
+  pylonGeo?: THREE.BoxGeometry;
+}
+
 export type LandmarkKind =
   | 'pagoda'
   | 'police_station'
@@ -108,6 +130,31 @@ export interface CollisionResult {
 
 export const AVENUE_COORDS = [...SHARED_AVENUE_COORDS];
 const AVENUE_HALF_WIDTH = SHARED_AVENUE_HALF_WIDTH;
+
+function createHazardStripeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.fillStyle = '#11100f';
+  for (let x = -64; x < 320; x += 48) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 24, 0);
+    ctx.lineTo(x - 16, 64);
+    ctx.lineTo(x - 40, 64);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(3, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 function createAsphaltTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -218,6 +265,44 @@ export class TownWorld {
     metalness: 0.35,
   });
   private tarGeo = new THREE.CylinderGeometry(2.65, 2.75, 0.05, 16);
+  private readonly roadBlockers: ActiveRoadBlocker[] = [];
+  private readonly roadBlockerAABBs: TownAABB[] = [];
+  private readonly hazardStripeTex = createHazardStripeTexture();
+  private readonly blockerBaseMat = new THREE.MeshStandardMaterial({
+    color: 0x2c2825,
+    roughness: 0.72,
+    metalness: 0.25,
+  });
+  private readonly blockerStripeMat = new THREE.MeshStandardMaterial({
+    map: this.hazardStripeTex,
+    roughness: 0.45,
+    metalness: 0.12,
+  });
+  private readonly blockerWallMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xb91c1c,
+    emissiveIntensity: 0.75,
+    transparent: true,
+    opacity: 0.38,
+    roughness: 0.25,
+  });
+  private readonly blockerBaseGeo = new THREE.BoxGeometry(
+    ROAD_BLOCKER_HALF_SPAN * 2,
+    1.6,
+    ROAD_BLOCKER_HALF_THICKNESS * 2,
+  );
+  private readonly blockerChevronGeo = new THREE.BoxGeometry(
+    ROAD_BLOCKER_HALF_SPAN * 2 - 0.35,
+    1.25,
+    0.48,
+  );
+  private readonly blockerUpperGeo = new THREE.BoxGeometry(
+    ROAD_BLOCKER_HALF_SPAN * 2 - 0.5,
+    3.1,
+    0.18,
+  );
+  private readonly blockerPostGeo = new THREE.CylinderGeometry(0.24, 0.3, 6.0, 10);
+  private readonly blockerBeaconGeo = new THREE.SphereGeometry(0.42, 12, 10);
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
@@ -1186,7 +1271,22 @@ export class TownWorld {
     return Math.hypot(pos.x - this.extractionPos.x, pos.z - this.extractionPos.z) < 6.8;
   }
 
+  private disposeRoadBlocker(rb: ActiveRoadBlocker): void {
+    this.group.remove(rb.group);
+    for (const mat of rb.beaconMats) {
+      mat.dispose();
+    }
+    rb.pylonGeo?.dispose();
+  }
+
   resetDynamicState(): void {
+    // Clear road blockers
+    for (const rb of this.roadBlockers) {
+      this.disposeRoadBlocker(rb);
+    }
+    this.roadBlockers.length = 0;
+    this.roadBlockerAABBs.length = 0;
+
     // Clear tar puddles
     for (const p of this.tarPuddles) {
       this.group.remove(p.mesh);
@@ -1243,6 +1343,96 @@ export class TownWorld {
       maxLife: 14.0,
       ownerGraceTimer: ownerGraceSec,
     });
+  }
+
+  /** Spawns a jump-proof 3D road barricade spanning the target avenue lane. */
+  spawnRoadBlocker(
+    x: number,
+    z: number,
+    spanAxis: RoadBlockerSpanAxis,
+    durationSec = ROAD_BLOCKER_DURATION_SEC,
+  ): void {
+    if (this.roadBlockers.length >= ROAD_BLOCKER_MAX_ACTIVE) {
+      const oldest = this.roadBlockers.shift()!;
+      this.roadBlockerAABBs.shift();
+      this.disposeRoadBlocker(oldest);
+    }
+
+    const surfaceY = this.getSurfaceHeight(x, z, 6.0);
+    const width = ROAD_BLOCKER_HALF_SPAN * 2;
+    const depth = ROAD_BLOCKER_HALF_THICKNESS * 2;
+    const grp = new THREE.Group();
+    grp.position.set(x, 0, z);
+    grp.rotation.y = spanAxis === 'x' ? 0 : Math.PI * 0.5;
+
+    // Base reinforced concrete & steel Jersey block
+    const base = new THREE.Mesh(this.blockerBaseGeo, this.blockerBaseMat);
+    base.position.y = surfaceY + 0.8;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    grp.add(base);
+
+    // If placed over the flyover, visually ground pylons below as well
+    let pylonGeo: THREE.BoxGeometry | undefined;
+    if (surfaceY > 0.2) {
+      pylonGeo = new THREE.BoxGeometry(0.9, surfaceY, depth * 0.75);
+      for (const px of [-width * 0.35, 0, width * 0.35]) {
+        const pylon = new THREE.Mesh(pylonGeo, this.blockerBaseMat);
+        pylon.position.set(px, surfaceY * 0.5, 0);
+        grp.add(pylon);
+      }
+    }
+
+    // Chevron hazard beam above concrete base
+    const chevron = new THREE.Mesh(this.blockerChevronGeo, this.blockerStripeMat);
+    chevron.position.y = surfaceY + 2.25;
+    chevron.castShadow = true;
+    grp.add(chevron);
+
+    // Tall translucent energy/laser fence making jump-proof height obvious
+    const upperField = new THREE.Mesh(this.blockerUpperGeo, this.blockerWallMat);
+    upperField.position.y = surfaceY + 4.4;
+    grp.add(upperField);
+
+    // Flanking steel stanchions + flashing emergency beacons
+    const beaconMats: THREE.MeshStandardMaterial[] = [];
+    const halfPostX = ROAD_BLOCKER_HALF_SPAN - 0.38;
+    for (const sx of [-halfPostX, halfPostX]) {
+      const post = new THREE.Mesh(this.blockerPostGeo, this.blockerBaseMat);
+      post.position.set(sx, surfaceY + 3.0, 0);
+      post.castShadow = true;
+      grp.add(post);
+
+      const beaconMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xef4444,
+        emissiveIntensity: 1.4,
+        roughness: 0.2,
+      });
+      beaconMats.push(beaconMat);
+      const beacon = new THREE.Mesh(this.blockerBeaconGeo, beaconMat);
+      beacon.position.set(sx, surfaceY + 6.15, 0);
+      grp.add(beacon);
+    }
+
+    this.group.add(grp);
+    const aabb = buildRoadBlockerAABB(x, z, spanAxis);
+    this.roadBlockers.push({
+      group: grp,
+      x,
+      z,
+      spanAxis,
+      life: durationSec,
+      maxLife: durationSec,
+      aabb,
+      beaconMats,
+      pylonGeo,
+    });
+    this.roadBlockerAABBs.push(aabb);
+  }
+
+  getActiveRoadBlockers(): readonly RoadBlockerMarker[] {
+    return this.roadBlockers;
   }
 
   isPointInTar(x: number, z: number, forPlayer = false): boolean {
@@ -1452,6 +1642,28 @@ export class TownWorld {
       }
     }
 
+    // Flash & expire Road Blockers
+    for (let i = this.roadBlockers.length - 1; i >= 0; i--) {
+      const rb = this.roadBlockers[i];
+      rb.life -= dt;
+      if (rb.life <= 0) {
+        this.disposeRoadBlocker(rb);
+        this.roadBlockers.splice(i, 1);
+        this.roadBlockerAABBs.splice(i, 1);
+        continue;
+      }
+      const flashHz = rb.life < 1.25 ? 14 : 6;
+      const flashOn = Math.floor(elapsedTime * flashHz) % 2 === 0;
+      for (const mat of rb.beaconMats) {
+        mat.color.setHex(flashOn ? 0xef4444 : 0xf59e0b);
+        mat.emissive.setHex(flashOn ? 0xef4444 : 0xf59e0b);
+        mat.emissiveIntensity = flashOn ? 1.8 : 0.45;
+      }
+      if (rb.life < 0.25) {
+        rb.group.scale.y = Math.max(0.05, rb.life / 0.25);
+      }
+    }
+
     // Extraction Zone pulse
     if (this.extractionActive) {
       this.extractionGroup.rotation.y = elapsedTime * 1.4;
@@ -1492,11 +1704,11 @@ export class TownWorld {
   }
 
   resolveCircleCollision(pos: THREE.Vector3, vel: THREE.Vector3, radius: number): CollisionResult {
-    return resolveTownCircleCollision(this.colliders, pos, vel, radius);
+    return resolveTownCircleCollision(this.colliders, pos, vel, radius, this.roadBlockerAABBs);
   }
 
   hasLineOfSight(ax: number, az: number, bx: number, bz: number, pad = 0.8): boolean {
-    return hasTownLineOfSight(this.colliders, ax, az, bx, bz, pad);
+    return hasTownLineOfSight(this.colliders, ax, az, bx, bz, pad, this.roadBlockerAABBs);
   }
 
   findNearestRoadNode(x: number, z: number): RoadNode {

@@ -6,6 +6,7 @@ export interface TouchInputSnapshot {
   steer: number; // -1 (right) .. +1 (left)
   drift: boolean;
   lookBack: boolean;
+  accelHeld: boolean;
 }
 
 type LeftButtonRole = 'front' | 'back';
@@ -21,6 +22,7 @@ export class TouchController {
   private readonly joyBase: HTMLElement;
   private readonly joyKnob: HTMLElement;
   private readonly joyDriftBtn: HTMLElement;
+  private readonly joyDriftLabel: HTMLElement;
   private readonly joySkillBtn: HTMLElement;
   private readonly joyItemBtn: HTMLElement;
 
@@ -28,6 +30,7 @@ export class TouchController {
   private readonly btnPedalZone: HTMLElement;
   private readonly btnFront: HTMLElement;
   private readonly btnBack: HTMLElement;
+  private readonly btnAccelPad: HTMLElement;
   private readonly btnSteerRow: HTMLElement;
   private readonly btnDriftLeft: HTMLElement;
   private readonly btnTurnLeft: HTMLElement;
@@ -46,6 +49,7 @@ export class TouchController {
   private joyBrake = 0;
 
   private readonly joyDriftPointers = new Set<number>();
+  private readonly btnAccelPointers = new Set<number>();
   private readonly btnLeftPointers = new Map<number, LeftButtonRole>();
   private readonly btnSteerPointers = new Map<
     number,
@@ -56,6 +60,8 @@ export class TouchController {
   private scheme: MobileControlScheme = 'joystick';
   private visible = false;
   private currentItemAmmo = 0;
+  private currentSkillIsPassive = false;
+  private accelEquipped = false;
 
   private readonly maxJoyRadius = 50;
 
@@ -72,12 +78,14 @@ export class TouchController {
     this.joyBase = root.querySelector<HTMLElement>('#joy-base')!;
     this.joyKnob = root.querySelector<HTMLElement>('#joy-knob')!;
     this.joyDriftBtn = root.querySelector<HTMLElement>('#joy-drift')!;
+    this.joyDriftLabel = this.joyDriftBtn.querySelector<HTMLElement>('.t-drift-label')!;
     this.joySkillBtn = root.querySelector<HTMLElement>('#joy-skill')!;
     this.joyItemBtn = root.querySelector<HTMLElement>('#joy-item')!;
 
     this.btnPedalZone = root.querySelector<HTMLElement>('#btn-pedal-zone')!;
     this.btnFront = root.querySelector<HTMLElement>('#btn-front')!;
     this.btnBack = root.querySelector<HTMLElement>('#btn-back')!;
+    this.btnAccelPad = root.querySelector<HTMLElement>('#btn-accel')!;
     this.btnSteerRow = root.querySelector<HTMLElement>('#btn-steer-row')!;
     this.btnDriftLeft = root.querySelector<HTMLElement>('#btn-drift-left')!;
     this.btnTurnLeft = root.querySelector<HTMLElement>('#btn-turn-left')!;
@@ -123,18 +131,21 @@ export class TouchController {
                 <button type="button" class="t-pad t-skill-btn" id="joy-skill" data-skill="boom" aria-label="Activate Skill">
                   <span class="t-skill-cd"></span>
                   <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
+                  <span class="skill-kind-badge" data-kind="active">A</span>
+                  <span class="t-skill-charges hidden"></span>
+                  <span class="t-skill-recharge"></span>
                   <span class="t-skill-timer hidden"></span>
                 </button>
               </div>
               <button type="button" class="t-pad t-drift-main" id="joy-drift" aria-label="Drift">
                 <img class="t-drift-img" src="/assets/ui/drift.webp" alt="" />
-                <span>DRIFT</span>
+                <span class="t-drift-label">DRIFT</span>
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Scheme B: Classic Pedals (Left) + Skill/Item + 4-Button Steer/Drift (Right) -->
+        <!-- Scheme B: Classic Pedals (Left) + Skill/Item + Accel + 4-Button Steer/Drift (Right) -->
         <div class="touch-scheme hidden" id="touch-buttons-layout">
           <div class="touch-left-slot">
             <div class="btn-pedal-zone" id="btn-pedal-zone">
@@ -154,9 +165,16 @@ export class TouchController {
                 <button type="button" class="t-pad t-skill-btn" id="btn-skill" data-skill="boom" aria-label="Activate Skill">
                   <span class="t-skill-cd"></span>
                   <img class="t-skill-img" src="/assets/skills/boom.webp" alt="" />
+                  <span class="skill-kind-badge" data-kind="active">A</span>
+                  <span class="t-skill-charges hidden"></span>
+                  <span class="t-skill-recharge"></span>
                   <span class="t-skill-timer hidden"></span>
                 </button>
               </div>
+              <button type="button" class="t-pad t-accel-pad hidden" id="btn-accel" aria-label="Accelerate">
+                <span class="t-accel-arrow">▲</span>
+                <span>ACCEL</span>
+              </button>
               <div class="btn-steer-4row" id="btn-steer-row">
                 <button type="button" class="t-pad t-steer-pad t-drift-steer" id="btn-drift-left" aria-label="Drift Left">
                   <span class="t-steer-arrow">↞</span>
@@ -186,6 +204,7 @@ export class TouchController {
     if (!visible) {
       this.reset();
     }
+    this.syncAccelPadLayout();
   }
 
   setScheme(scheme: MobileControlScheme): void {
@@ -194,6 +213,16 @@ export class TouchController {
     this.reset();
     this.joystickLayout.classList.toggle('hidden', scheme !== 'joystick');
     this.buttonsLayout.classList.toggle('hidden', scheme !== 'buttons');
+    this.syncAccelPadLayout();
+  }
+
+  private syncAccelPadLayout(): void {
+    const showAccelPad = this.accelEquipped;
+    this.btnAccelPad.classList.toggle('hidden', !showAccelPad);
+    document.body.classList.toggle(
+      'has-accel-pad',
+      this.visible && this.scheme === 'buttons' && showAccelPad,
+    );
   }
 
   setLookBack(active: boolean): void {
@@ -201,41 +230,116 @@ export class TouchController {
   }
 
   updateSkillState(skill: SkillHudState): void {
-    const isLive = skill.activeRemaining > 0 || skill.highlight === 'active_toggle';
-    const isCooldown = skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
+    this.currentSkillIsPassive = skill.isPassive;
+    this.accelEquipped = skill.skillId === 'accelerate';
+    if (!this.accelEquipped && this.btnAccelPointers.size > 0) {
+      this.btnAccelPointers.clear();
+      this.syncVisualStates();
+    }
+    if (skill.isPassive) {
+      this.joySkillBtn.classList.remove('active');
+      this.btnSkillBtn.classList.remove('active');
+    }
+
+    this.joyDriftBtn.classList.toggle('is-accel-drift', this.accelEquipped);
+    this.joyDriftLabel.textContent = this.accelEquipped ? 'ACCEL / DRIFT' : 'DRIFT';
+    this.syncAccelPadLayout();
+
+    const isJammed = skill.disabledRemaining > 0;
+    const isLive =
+      !isJammed &&
+      (skill.activeRemaining > 0 ||
+        skill.highlight === 'active_toggle' ||
+        skill.isAccelerating ||
+        skill.targetingActive);
+    const hasCharge = skill.charges > 0;
+    const isZeroChargeCd =
+      !skill.isPassive && !hasCharge && skill.cooldownRemaining > 0 && skill.activeRemaining <= 0;
+    const isRechargingPartial =
+      !skill.isPassive &&
+      hasCharge &&
+      skill.charges < skill.maxCharges &&
+      skill.cooldownRemaining > 0;
+    const passiveAlert = !isJammed && skill.isPassive && Boolean(skill.passiveAlert);
 
     for (const btn of [this.joySkillBtn, this.btnSkillBtn]) {
       btn.dataset.skill = skill.skillId;
+      btn.setAttribute(
+        'aria-label',
+        skill.isPassive ? `${skill.name} Passive` : 'Activate Skill',
+      );
       const img = btn.querySelector<HTMLImageElement>('.t-skill-img')!;
       const timer = btn.querySelector<HTMLElement>('.t-skill-timer')!;
       const cd = btn.querySelector<HTMLElement>('.t-skill-cd')!;
+      const kindBadge = btn.querySelector<HTMLElement>('.skill-kind-badge')!;
+      const chargesBadge = btn.querySelector<HTMLElement>('.t-skill-charges')!;
+      const rechargeBar = btn.querySelector<HTMLElement>('.t-skill-recharge')!;
+
       if (img.getAttribute('src') !== skill.icon) {
         img.src = skill.icon;
       }
 
-      if (isLive) {
-        timer.textContent = skill.skillId === 'tar' ? 'STOP' : `${skill.activeRemaining.toFixed(1)}s`;
-        timer.classList.remove('hidden');
+      kindBadge.dataset.kind = skill.kind;
+      kindBadge.textContent = skill.isPassive ? 'P' : 'A';
+
+      const showCharges = !skill.isPassive && skill.maxCharges > 1;
+      chargesBadge.classList.toggle('hidden', !showCharges);
+      if (showCharges) {
+        chargesBadge.textContent = String(skill.charges);
+        chargesBadge.classList.toggle('is-empty', skill.charges <= 0);
+      }
+
+      const rechargePct =
+        isRechargingPartial && skill.maxCooldown > 0
+          ? Math.max(0, Math.min(100, (1 - skill.cooldownRemaining / skill.maxCooldown) * 100))
+          : 0;
+      rechargeBar.style.width = `${rechargePct.toFixed(1)}%`;
+
+      let pct = 0;
+
+      if (isJammed) {
+        timer.textContent = `JAM ${skill.disabledRemaining.toFixed(1)}s`;
+        timer.classList.remove('hidden', 'is-live', 'is-passive-badge', 'is-alert');
+        timer.classList.add('is-jammed');
+        pct = 100;
+      } else if (skill.isPassive) {
+        timer.textContent = skill.passiveStatusText;
+        timer.classList.remove('hidden', 'is-jammed');
+        timer.classList.add('is-passive-badge');
+        timer.classList.toggle('is-live', skill.activeRemaining > 0 || skill.isAccelerating);
+        timer.classList.toggle('is-alert', passiveAlert);
+        pct = 0;
+      } else if (skill.targetingActive) {
+        timer.textContent = 'AIM';
+        timer.classList.remove('hidden', 'is-jammed', 'is-passive-badge', 'is-alert');
         timer.classList.add('is-live');
-      } else if (isCooldown) {
+      } else if (isLive) {
+        timer.textContent = skill.skillId === 'tar' ? 'STOP' : `${skill.activeRemaining.toFixed(1)}s`;
+        timer.classList.remove('hidden', 'is-jammed', 'is-passive-badge', 'is-alert');
+        timer.classList.add('is-live');
+      } else if (isZeroChargeCd) {
         timer.textContent = `${Math.ceil(skill.cooldownRemaining)}s`;
-        timer.classList.remove('hidden', 'is-live');
+        timer.classList.remove('hidden', 'is-live', 'is-jammed', 'is-passive-badge', 'is-alert');
+        pct =
+          skill.maxCooldown > 0
+            ? Math.min(1, skill.cooldownRemaining / skill.maxCooldown) * 100
+            : 0;
       } else {
         timer.textContent = '';
         timer.classList.add('hidden');
-        timer.classList.remove('is-live');
+        timer.classList.remove('is-live', 'is-jammed', 'is-passive-badge', 'is-alert');
       }
 
-      const pct =
-        isCooldown && skill.maxCooldown > 0
-          ? Math.min(1, skill.cooldownRemaining / skill.maxCooldown) * 100
-          : 0;
       cd.style.height = `${pct.toFixed(1)}%`;
 
-      btn.classList.toggle('on-cooldown', isCooldown);
+      btn.classList.toggle('is-passive', skill.isPassive);
+      btn.classList.toggle('is-passive-alert', passiveAlert);
+      btn.classList.toggle('is-jammed', isJammed);
+      btn.classList.toggle('on-cooldown', isZeroChargeCd);
+      btn.classList.toggle('is-recharging', isRechargingPartial);
       btn.classList.toggle('is-active', isLive);
-      btn.classList.toggle('hl-rammed-boost', skill.highlight === 'rammed_boost');
-      btn.classList.toggle('hl-rammed-penalty', skill.highlight === 'rammed_penalty');
+      btn.classList.toggle('hl-rammed-boost', !isJammed && skill.highlight === 'rammed_boost');
+      btn.classList.toggle('hl-rammed-penalty', !isJammed && skill.highlight === 'rammed_penalty');
     }
   }
 
@@ -270,7 +374,7 @@ export class TouchController {
 
   sample(): TouchInputSnapshot {
     if (!this.visible) {
-      return { throttle: 0, brake: 0, steer: 0, drift: false, lookBack: false };
+      return { throttle: 0, brake: 0, steer: 0, drift: false, lookBack: false, accelHeld: false };
     }
 
     if (this.scheme === 'joystick') {
@@ -280,6 +384,7 @@ export class TouchController {
         steer: this.joySteer,
         drift: this.joyDriftPointers.size > 0,
         lookBack: this.lookBackHeld,
+        accelHeld: false,
       };
     }
 
@@ -307,6 +412,7 @@ export class TouchController {
       steer: steerCount > 0 ? Math.max(-1, Math.min(1, steerSum / steerCount)) : 0,
       drift,
       lookBack: this.lookBackHeld,
+      accelHeld: this.accelEquipped && this.btnAccelPointers.size > 0,
     };
   }
 
@@ -318,6 +424,9 @@ export class TouchController {
     this.resetJoystickVisual();
 
     this.joyDriftPointers.clear();
+    this.btnAccelPointers.clear();
+    this.joySkillBtn.classList.remove('active');
+    this.btnSkillBtn.classList.remove('active');
     this.btnLeftPointers.clear();
     this.btnSteerPointers.clear();
     this.lookBackHeld = false;
@@ -327,14 +436,24 @@ export class TouchController {
   private bindActionButtons(): void {
     for (const btn of [this.joySkillBtn, this.btnSkillBtn]) {
       btn.addEventListener('pointerdown', (e) => {
+        if (this.currentSkillIsPassive) return;
         e.preventDefault();
         e.stopPropagation();
+        try {
+          btn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if capture fails on synthetic events
+        }
         btn.classList.add('active');
         this.onActivateSkill();
       });
-      const clear = () => btn.classList.remove('active');
+      const clear = () => {
+        this.joySkillBtn.classList.remove('active');
+        this.btnSkillBtn.classList.remove('active');
+      };
       btn.addEventListener('pointerup', clear);
       btn.addEventListener('pointercancel', clear);
+      btn.addEventListener('lostpointercapture', clear);
     }
 
     for (const btn of [this.joyItemBtn, this.btnItemBtn]) {
@@ -348,6 +467,7 @@ export class TouchController {
       const clear = () => btn.classList.remove('active');
       btn.addEventListener('pointerup', clear);
       btn.addEventListener('pointercancel', clear);
+      btn.addEventListener('pointerleave', clear);
     }
   }
 
@@ -401,6 +521,7 @@ export class TouchController {
     this.joyZone.addEventListener('pointermove', onJoyMove);
     this.joyZone.addEventListener('pointerup', onJoyUp);
     this.joyZone.addEventListener('pointercancel', onJoyUp);
+    this.joyZone.addEventListener('lostpointercapture', onJoyUp);
 
     // Joystick Drift Button
     this.joyDriftBtn.addEventListener('pointerdown', (e) => {
@@ -421,6 +542,7 @@ export class TouchController {
     };
     this.joyDriftBtn.addEventListener('pointerup', onDriftUp);
     this.joyDriftBtn.addEventListener('pointercancel', onDriftUp);
+    this.joyDriftBtn.addEventListener('lostpointercapture', onDriftUp);
   }
 
   private updateJoystickFromPointer(clientX: number, clientY: number): void {
@@ -497,6 +619,7 @@ export class TouchController {
     };
     this.btnPedalZone.addEventListener('pointerup', clearLeft);
     this.btnPedalZone.addEventListener('pointercancel', clearLeft);
+    this.btnPedalZone.addEventListener('lostpointercapture', clearLeft);
 
     // Right 4-button steer row: [Drift-L] [Left] [Right] [Drift-R]
     this.btnSteerRow.addEventListener('pointerdown', (e) => {
@@ -531,6 +654,28 @@ export class TouchController {
     };
     this.btnSteerRow.addEventListener('pointerup', clearSteer);
     this.btnSteerRow.addEventListener('pointercancel', clearSteer);
+    this.btnSteerRow.addEventListener('lostpointercapture', clearSteer);
+
+    this.btnAccelPad.addEventListener('pointerdown', (e) => {
+      if (!this.accelEquipped) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        this.btnAccelPad.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      this.btnAccelPointers.add(e.pointerId);
+      this.syncVisualStates();
+    });
+    const clearAccel = (e: PointerEvent) => {
+      if (this.btnAccelPointers.delete(e.pointerId)) {
+        this.syncVisualStates();
+      }
+    };
+    this.btnAccelPad.addEventListener('pointerup', clearAccel);
+    this.btnAccelPad.addEventListener('pointercancel', clearAccel);
+    this.btnAccelPad.addEventListener('lostpointercapture', clearAccel);
   }
 
   private stateForSteerRole(role: SteerButtonRole): {
@@ -595,6 +740,7 @@ export class TouchController {
 
   private syncVisualStates(): void {
     this.joyDriftBtn.classList.toggle('active', this.joyDriftPointers.size > 0);
+    this.btnAccelPad.classList.toggle('active', this.btnAccelPointers.size > 0);
 
     let frontActive = false;
     let backActive = false;

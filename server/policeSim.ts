@@ -8,12 +8,16 @@ import {
   MP_TAR_MAX_PUDDLES,
   MpItemId,
   MpSkillAction,
+  MpSkillId,
   PlayerPoseSample,
   PoliceEventKind,
   PoliceUnitSnapshot,
 } from '../src/shared/protocol.ts';
 import {
   POLICE_STATION_SPAWN,
+  ROAD_BLOCKER_DURATION_SEC,
+  ROAD_BLOCKER_MAX_ACTIVE,
+  RoadBlockerSpanAxis,
   TOWN_POLICE_RADIUS,
   TOWN_SIKE_KAR_RADIUS,
   TownAABB,
@@ -28,10 +32,12 @@ import {
   hasTownLineOfSight,
   normalizeTownAngle,
   resolveTownCircleCollision,
+  snapWorldPointToRoadBlocker,
 } from '../src/shared/townGeometry.ts';
 
 export interface SimPlayerInput {
   id: string;
+  skillId: MpSkillId;
   pose: PlayerPoseSample | null;
   respawning: boolean;
   faresDone: number;
@@ -46,6 +52,7 @@ export interface PoliceSimHitEvent {
   impulseZ: number;
   stunSec: number;
   slowSec: number;
+  disableSkillSec?: number;
   label: string;
 }
 
@@ -64,6 +71,13 @@ export interface PoliceSimCallbacks {
   onPoliceEvent: (ev: PoliceSimEvent) => void;
   onScoreAward: (playerId: string, delta: number) => void;
   onTarSpawned: (ownerId: string, x: number, z: number) => void;
+  onRoadBlockerSpawned: (
+    ownerId: string,
+    x: number,
+    z: number,
+    spanAxis: RoadBlockerSpanAxis,
+    durationSec: number,
+  ) => void;
 }
 
 interface ServerPoliceUnit {
@@ -101,21 +115,10 @@ interface ServerBarrel {
   ownerId: string;
   pos: TownVec3;
   vel: TownVec3;
+  vy: number;
+  hopCooldown: number;
+  radius: number;
   life: number;
-}
-
-interface ServerBarrage {
-  ownerId: string;
-  remaining: number;
-  accum: number;
-}
-
-interface ServerFirecracker {
-  ownerId: string;
-  x: number;
-  y: number;
-  z: number;
-  fuseTimer: number;
 }
 
 interface ServerTarPuddle {
@@ -127,13 +130,25 @@ interface ServerTarPuddle {
   ownerGraceTimer: number;
 }
 
+interface ServerRoadBlocker {
+  ownerId: string;
+  x: number;
+  z: number;
+  spanAxis: RoadBlockerSpanAxis;
+  life: number;
+  aabb: TownAABB;
+}
+
 interface PlayerCombatTrack {
   bustedProgress: number;
-  tarExposure: number;
-  lastFirecrackerHitAt: number;
   copRamCooldownUntil: Map<number, number>;
   lastSkillAt: Map<string, number>;
   tarWindowStartAt: number;
+  empSuppressedUntil: number;
+  apexDrifterUntil: number;
+  roleModelWantedSec: number;
+  lastAttackerId: string | null;
+  lastAttackedAt: number;
 }
 
 const PATROL_ARRIVAL_RADIUS = 12.0;
@@ -156,9 +171,9 @@ export class PoliceRoomSim {
   private readonly units: ServerPoliceUnit[] = [];
   private readonly spikes: ServerSpike[] = [];
   private readonly barrels: ServerBarrel[] = [];
-  private readonly barrages: ServerBarrage[] = [];
-  private readonly firecrackers: ServerFirecracker[] = [];
   private readonly tarPuddles: ServerTarPuddle[] = [];
+  private readonly roadBlockers: ServerRoadBlocker[] = [];
+  private readonly roadBlockerAABBs: TownAABB[] = [];
   private readonly playerTracks = new Map<string, PlayerCombatTrack>();
   private readonly pvpRamCooldowns = new Map<string, number>();
 
@@ -175,11 +190,14 @@ export class PoliceRoomSim {
     if (!track) {
       track = {
         bustedProgress: 0,
-        tarExposure: 0,
-        lastFirecrackerHitAt: 0,
         copRamCooldownUntil: new Map(),
         lastSkillAt: new Map(),
         tarWindowStartAt: 0,
+        empSuppressedUntil: 0,
+        apexDrifterUntil: 0,
+        roleModelWantedSec: 0,
+        lastAttackerId: null,
+        lastAttackedAt: 0,
       };
       this.playerTracks.set(playerId, track);
     }
@@ -190,11 +208,89 @@ export class PoliceRoomSim {
     return this.playerTracks.get(playerId)?.bustedProgress ?? 0;
   }
 
+  getPlayerRoleModelWantedSec(playerId: string): number {
+    return this.playerTracks.get(playerId)?.roleModelWantedSec ?? 0;
+  }
+
+  private isEmpSuppressed(playerId: string, now: number): boolean {
+    return now < (this.playerTracks.get(playerId)?.empSuppressedUntil ?? 0);
+  }
+
+  private isApexImmune(playerId: string, now: number): boolean {
+    const track = this.playerTracks.get(playerId);
+    if (!track) return false;
+    return now < track.apexDrifterUntil && now >= track.empSuppressedUntil;
+  }
+
+  private getRamDamageMultiplier(player: SimPlayerInput, now: number): number {
+    if (this.isEmpSuppressed(player.id, now)) return 1.0;
+    if (player.skillId === 'brute') return 2.0;
+    if (player.skillId === 'godlike_drifter') {
+      const track = this.playerTracks.get(player.id);
+      if (track && now < track.apexDrifterUntil) return 1.5;
+    }
+    return 1.0;
+  }
+
+  private isAnyActiveCopWithin(x: number, z: number, radius = MP_POLICE_DETECT_RADIUS): boolean {
+    const rSq = radius * radius;
+    for (const cop of this.units) {
+      if (cop.destroyed) continue;
+      const dx = cop.pos.x - x;
+      const dz = cop.pos.z - z;
+      if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+  }
+
+  private flagRoleModelWantedIfCopNearby(
+    playerId: string,
+    players: readonly SimPlayerInput[],
+    ignoreRadius = false,
+  ): void {
+    const p = players.find((pl) => pl.id === playerId);
+    if (!p || p.skillId !== 'role_model' || !p.pose || p.respawning || p.pose.respawning) return;
+    if (ignoreRadius || this.isAnyActiveCopWithin(p.pose.x, p.pose.z, MP_POLICE_DETECT_RADIUS)) {
+      this.getTrack(playerId).roleModelWantedSec = MP_POLICE_CHASE_PERSIST_SEC;
+    }
+  }
+
+  private emitTrackedPlayerHit(
+    hit: PoliceSimHitEvent,
+    now: number,
+    cb: PoliceSimCallbacks,
+  ): void {
+    if (hit.attackerId && hit.attackerId !== hit.targetId && hit.damage > 0) {
+      const targetTrack = this.getTrack(hit.targetId);
+      targetTrack.lastAttackerId = hit.attackerId;
+      targetTrack.lastAttackedAt = now;
+    }
+    cb.onPlayerHit(hit);
+  }
+
+  recordPlayerWrecked(
+    victimId: string,
+    players: readonly SimPlayerInput[],
+    now: number,
+  ): void {
+    const track = this.playerTracks.get(victimId);
+    if (!track) return;
+    if (track.lastAttackerId && now - track.lastAttackedAt <= 4500) {
+      this.flagRoleModelWantedIfCopNearby(track.lastAttackerId, players);
+    }
+    track.lastAttackerId = null;
+    track.lastAttackedAt = 0;
+  }
+
   clearPlayerOnRespawnOrLeave(playerId: string): void {
     const track = this.playerTracks.get(playerId);
     if (track) {
       track.bustedProgress = 0;
-      track.tarExposure = 0;
+      track.empSuppressedUntil = 0;
+      track.apexDrifterUntil = 0;
+      track.roleModelWantedSec = 0;
+      track.lastAttackerId = null;
+      track.lastAttackedAt = 0;
     }
     for (const cop of this.units) {
       if (cop.targetId === playerId) {
@@ -292,20 +388,35 @@ export class PoliceRoomSim {
     }
   }
 
-  private isPlayerEligibleTarget(p: SimPlayerInput | undefined, copY: number): boolean {
+  private isPlayerEligibleTarget(
+    p: SimPlayerInput | undefined,
+    copY: number,
+    now: number,
+  ): boolean {
     if (!p || !p.pose) return false;
     if (p.respawning || p.pose.respawning || p.pose.invisible || p.pose.protected) return false;
-    return Math.abs(p.pose.y - copY) < 1.6;
+    if (Math.abs(p.pose.y - copY) >= 1.6) return false;
+    if (p.skillId === 'role_model') {
+      const track = this.getTrack(p.id);
+      if (now >= track.empSuppressedUntil && track.roleModelWantedSec <= 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
-  private redirectCopsFromHiddenTarget(hiddenPlayerId: string, players: readonly SimPlayerInput[]): void {
+  private redirectCopsFromHiddenTarget(
+    hiddenPlayerId: string,
+    players: readonly SimPlayerInput[],
+    now: number,
+  ): void {
     for (const cop of this.units) {
       if (cop.destroyed || cop.targetId !== hiddenPlayerId) continue;
 
       let bestRival: SimPlayerInput | null = null;
       let bestDistSq = MP_POLICE_DETECT_RADIUS * MP_POLICE_DETECT_RADIUS;
       for (const p of players) {
-        if (p.id === hiddenPlayerId || !this.isPlayerEligibleTarget(p, cop.pos.y)) continue;
+        if (p.id === hiddenPlayerId || !this.isPlayerEligibleTarget(p, cop.pos.y, now)) continue;
         const dx = p.pose!.x - cop.pos.x;
         const dz = p.pose!.z - cop.pos.z;
         const dSq = dx * dx + dz * dz;
@@ -339,34 +450,29 @@ export class PoliceRoomSim {
     return false;
   }
 
-  getPlayerTarSlowFactor(player: SimPlayerInput, dt: number): number {
-    const track = this.getTrack(player.id);
-    if (!player.pose || player.respawning || player.pose.respawning || player.pose.y >= 0.75) {
-      track.tarExposure = Math.max(0, track.tarExposure - dt * 2.0);
-      return 1;
-    }
-    if (this.isPointInTar(player.pose.x, player.pose.z, player.id)) {
-      track.tarExposure = Math.min(3.0, track.tarExposure + dt);
-      return 1 - (0.2 + 0.55 * (track.tarExposure / 3.0));
-    }
-    track.tarExposure = Math.max(0, track.tarExposure - dt * 1.8);
-    return 1;
-  }
-
   private damageCop(
     cop: ServerPoliceUnit,
     amount: number,
     attackerId: string | null,
+    players: readonly SimPlayerInput[],
+    now: number,
     cb: PoliceSimCallbacks,
   ): void {
     if (cop.destroyed) return;
-    cop.hp = Math.max(0, cop.hp - amount);
-    if (attackerId) cop.lastDamagedBy = attackerId;
-    if (attackerId && !cop.targetId) {
-      cop.targetId = attackerId;
+    if (attackerId) {
+      this.flagRoleModelWantedIfCopNearby(attackerId, players);
+      cop.lastDamagedBy = attackerId;
     }
-    cop.isChasing = true;
-    cop.alertTimer = MP_POLICE_CHASE_PERSIST_SEC;
+    cop.hp = Math.max(0, cop.hp - amount);
+    const attackerInput = attackerId ? players.find((p) => p.id === attackerId) : undefined;
+    if (attackerId && !cop.targetId && this.isPlayerEligibleTarget(attackerInput, cop.pos.y, now)) {
+      cop.targetId = attackerId;
+      cop.isChasing = true;
+      cop.alertTimer = MP_POLICE_CHASE_PERSIST_SEC;
+    } else if (!attackerId || this.isPlayerEligibleTarget(attackerInput, cop.pos.y, now)) {
+      cop.isChasing = true;
+      cop.alertTimer = MP_POLICE_CHASE_PERSIST_SEC;
+    }
 
     if (cop.hp <= 0) {
       cop.destroyed = true;
@@ -431,10 +537,16 @@ export class PoliceRoomSim {
       }
       case 'barrel': {
         const speed = 19.5;
+        const bx = x - fwd.x * 2.0;
+        const bz = z - fwd.z * 2.0;
+        const groundY = getTownSurfaceHeight(bx, bz, y);
         this.barrels.push({
           ownerId,
-          pos: { x: x - fwd.x * 2.0, y: y + 0.55, z: z - fwd.z * 2.0 },
+          pos: { x: bx, y: groundY + 0.85, z: bz },
           vel: { x: -fwd.x * speed, y: 0, z: -fwd.z * speed },
+          vy: 2.6,
+          hopCooldown: 0.28 + Math.random() * 0.3,
+          radius: 0.55,
           life: 4.5,
         });
         break;
@@ -448,7 +560,7 @@ export class PoliceRoomSim {
           if (Math.hypot(dx, dz) < empRadius) {
             cop.stunTimer = Math.max(cop.stunTimer, 4.5);
             cop.speed *= 0.2;
-            this.damageCop(cop, 35, ownerId, cb);
+            this.damageCop(cop, 35, ownerId, players, now, cb);
           }
         }
         for (const p of players) {
@@ -458,28 +570,27 @@ export class PoliceRoomSim {
           if (Math.abs(p.pose.y - y) >= 2.2) continue;
           const d = Math.hypot(p.pose.x - x, p.pose.z - z);
           if (d < empRadius) {
+            const targetTrack = this.getTrack(p.id);
+            targetTrack.empSuppressedUntil = Math.max(targetTrack.empSuppressedUntil, now + 3000);
+            targetTrack.apexDrifterUntil = 0;
             cb.onPlayerHit({
               targetId: p.id,
               attackerId: ownerId,
               source: 'jammer',
-              damage: 20,
+              damage: 0,
               impulseX: 0,
               impulseZ: 0,
               stunSec: 0,
-              slowSec: 2.5,
-              label: 'JAMMED!',
+              slowSec: 0,
+              disableSkillSec: 3.0,
+              label: 'ABILITIES DISABLED!',
             });
           }
         }
-        void now;
         break;
       }
-      case 'firecrackers': {
-        this.barrages.push({
-          ownerId,
-          remaining: 3.2,
-          accum: 0.25,
-        });
+      case 'rocket': {
+        // Rocket speed & no-brake boost executes client-side while item_use broadcasts launch VFX
         break;
       }
     }
@@ -491,19 +602,81 @@ export class PoliceRoomSim {
     x: number,
     y: number,
     z: number,
+    yaw: number,
     players: readonly SimPlayerInput[],
     now: number,
     cb: PoliceSimCallbacks,
   ): boolean {
+    const actor = players.find((p) => p.id === playerId);
+    if (!actor) return false;
+    const expectedSkill: MpSkillId =
+      action === 'tar_start' || action === 'tar_drop' || action === 'tar_stop'
+        ? 'tar'
+        : action === 'apex_drifter'
+          ? 'godlike_drifter'
+          : action;
+    if (actor.skillId !== expectedSkill) {
+      return false;
+    }
+    if (action !== 'tar_stop' && this.isEmpSuppressed(playerId, now)) {
+      return false;
+    }
+
     const track = this.getTrack(playerId);
     // Client SkillManager enforces skill cooldowns plus Fare (-25%) and Laphet Yay (-40%) reductions;
     // server enforces an anti-spam floor rather than full base cooldowns.
     const minCooldownMs =
-      action === 'tar_drop' ? 140 : action === 'tar_stop' ? 150 : 2000;
+      action === 'tar_drop'
+        ? 140
+        : action === 'tar_stop'
+          ? 150
+          : action === 'road_blocker'
+            ? 450
+            : action === 'jump'
+              ? 650
+              : action === 'boom'
+                ? 1600
+                : action === 'apex_drifter'
+                  ? 1200
+                  : 2000;
 
     const lastAt = track.lastSkillAt.get(action) ?? 0;
     if (now - lastAt < minCooldownMs) {
       return false;
+    }
+
+    if (action === 'apex_drifter') {
+      track.apexDrifterUntil = now + 3000;
+      track.lastSkillAt.set(action, now);
+      return true;
+    }
+
+    if (action === 'road_blocker') {
+      const preferredAxis: RoadBlockerSpanAxis = Math.abs(Math.sin(yaw)) > 0.5 ? 'z' : 'x';
+      const snapped = snapWorldPointToRoadBlocker(x, z, 20, preferredAxis);
+      if (!snapped) return false;
+      if (this.roadBlockers.length >= ROAD_BLOCKER_MAX_ACTIVE) {
+        this.roadBlockers.shift();
+        this.roadBlockerAABBs.shift();
+      }
+      this.roadBlockers.push({
+        ownerId: playerId,
+        x: snapped.x,
+        z: snapped.z,
+        spanAxis: snapped.spanAxis,
+        life: ROAD_BLOCKER_DURATION_SEC,
+        aabb: snapped.aabb,
+      });
+      this.roadBlockerAABBs.push(snapped.aabb);
+      track.lastSkillAt.set(action, now);
+      cb.onRoadBlockerSpawned(
+        playerId,
+        snapped.x,
+        snapped.z,
+        snapped.spanAxis,
+        ROAD_BLOCKER_DURATION_SEC,
+      );
+      return true;
     }
 
     if (action === 'tar_start') {
@@ -534,7 +707,7 @@ export class PoliceRoomSim {
       track.bustedProgress = 0;
     } else if (action === 'invisible') {
       track.bustedProgress = 0;
-      this.redirectCopsFromHiddenTarget(playerId, players);
+      this.redirectCopsFromHiddenTarget(playerId, players, now);
     } else if (action === 'boom') {
       const blastRadius = 6.8;
       for (const cop of this.units) {
@@ -548,11 +721,18 @@ export class PoliceRoomSim {
           cop.vel.z += dz * inv * 25;
           cop.speed = 6;
           cop.stunTimer = Math.max(cop.stunTimer, 3.2);
-          this.damageCop(cop, 45, playerId, cb);
+          this.damageCop(cop, 45, playerId, players, now, cb);
         }
       }
       for (const p of players) {
-        if (p.id === playerId || !p.pose || p.respawning || p.pose.respawning || p.pose.protected) {
+        if (
+          p.id === playerId ||
+          !p.pose ||
+          p.respawning ||
+          p.pose.respawning ||
+          p.pose.protected ||
+          this.isApexImmune(p.id, now)
+        ) {
           continue;
         }
         if (Math.abs(p.pose.y - y) >= 2.2) continue;
@@ -562,17 +742,21 @@ export class PoliceRoomSim {
         if (dist < blastRadius) {
           const nx = dist > 0.05 ? dx / dist : 1;
           const nz = dist > 0.05 ? dz / dist : 0;
-          cb.onPlayerHit({
-            targetId: p.id,
-            attackerId: playerId,
-            source: 'boom',
-            damage: 25,
-            impulseX: nx * 14,
-            impulseZ: nz * 14,
-            stunSec: 0,
-            slowSec: 0,
-            label: 'BOOM HIT!',
-          });
+          this.emitTrackedPlayerHit(
+            {
+              targetId: p.id,
+              attackerId: playerId,
+              source: 'boom',
+              damage: 25,
+              impulseX: nx * 14,
+              impulseZ: nz * 14,
+              stunSec: 0,
+              slowSec: 0,
+              label: 'BOOM HIT!',
+            },
+            now,
+            cb,
+          );
         }
       }
     }
@@ -638,34 +822,58 @@ export class PoliceRoomSim {
       nz = 0;
     }
 
-    const dmg = Math.round(clamp(8 + (clampedClosing - 5.5) * 0.8, 8, 22));
+    const baseDmg = clamp(8 + (clampedClosing - 5.5) * 0.8, 8, 22);
     const shove = clamp(clampedClosing * 0.85, 6, 16);
 
-    cb.onPlayerHit({
-      targetId: target.id,
-      attackerId: attacker.id,
-      source: 'ram',
-      damage: dmg,
-      impulseX: nx * shove,
-      impulseZ: nz * shove,
-      stunSec: 0,
-      slowSec: 0,
-      label: 'RAM HIT!',
-    });
+    if (!this.isApexImmune(target.id, now)) {
+      const attackerMult = this.getRamDamageMultiplier(attacker, now);
+      const dmg = Math.round(baseDmg * attackerMult);
+      const hitLabel =
+        attackerMult >= 2 ? 'HEAVY RAM!' : attackerMult > 1 ? 'APEX RAM!' : 'RAM HIT!';
+      this.emitTrackedPlayerHit(
+        {
+          targetId: target.id,
+          attackerId: attacker.id,
+          source: 'ram',
+          damage: dmg,
+          impulseX: nx * shove,
+          impulseZ: nz * shove,
+          stunSec: 0,
+          slowSec: 0,
+          label: hitLabel,
+        },
+        now,
+        cb,
+      );
+    }
 
-    if (Math.abs(target.pose.speed) >= 8.0) {
-      const counterDmg = Math.max(8, Math.round(dmg * 0.7));
-      cb.onPlayerHit({
-        targetId: attacker.id,
-        attackerId: target.id,
-        source: 'ram',
-        damage: counterDmg,
-        impulseX: -nx * shove * 0.7,
-        impulseZ: -nz * shove * 0.7,
-        stunSec: 0,
-        slowSec: 0,
-        label: 'HEAD-ON RAM!',
-      });
+    const targetBruteActive =
+      target.skillId === 'brute' && !this.isEmpSuppressed(target.id, now);
+    const counterThreshold = targetBruteActive ? 5.0 : 8.0;
+    if (Math.abs(target.pose.speed) >= counterThreshold && !this.isApexImmune(attacker.id, now)) {
+      const targetMult = this.getRamDamageMultiplier(target, now);
+      const counterDmg = Math.round(Math.max(8, baseDmg * 0.7) * targetMult);
+      const counterLabel =
+        targetMult >= 2
+          ? 'HEAVY HEAD-ON!'
+          : targetMult > 1
+            ? 'APEX HEAD-ON!'
+            : 'HEAD-ON RAM!';
+      this.emitTrackedPlayerHit(
+        {
+          targetId: attacker.id,
+          attackerId: target.id,
+          source: 'ram',
+          damage: counterDmg,
+          impulseX: -nx * shove * 0.7,
+          impulseZ: -nz * shove * 0.7,
+          stunSec: 0,
+          slowSec: 0,
+          label: counterLabel,
+        },
+        now,
+        cb,
+      );
     }
 
     return true;
@@ -704,6 +912,24 @@ export class PoliceRoomSim {
     if (this.dispatched) {
       this.stepPoliceUnits(dt, now, players, cb);
     }
+
+    // Update Role Model Wanted timer (refreshes while <=42m from an active cop; decays outside)
+    for (const p of players) {
+      if (p.skillId !== 'role_model') continue;
+      const track = this.getTrack(p.id);
+      if (track.roleModelWantedSec > 0) {
+        if (
+          p.pose &&
+          !p.respawning &&
+          !p.pose.respawning &&
+          this.isAnyActiveCopWithin(p.pose.x, p.pose.z, MP_POLICE_DETECT_RADIUS)
+        ) {
+          track.roleModelWantedSec = MP_POLICE_CHASE_PERSIST_SEC;
+        } else {
+          track.roleModelWantedSec = Math.max(0, track.roleModelWantedSec - dt);
+        }
+      }
+    }
   }
 
   private stepHazards(
@@ -712,6 +938,15 @@ export class PoliceRoomSim {
     players: readonly SimPlayerInput[],
     cb: PoliceSimCallbacks,
   ): void {
+    for (let i = this.roadBlockers.length - 1; i >= 0; i--) {
+      const rb = this.roadBlockers[i];
+      rb.life -= dt;
+      if (rb.life <= 0) {
+        this.roadBlockers.splice(i, 1);
+        this.roadBlockerAABBs.splice(i, 1);
+      }
+    }
+
     for (let i = this.tarPuddles.length - 1; i >= 0; i--) {
       const p = this.tarPuddles[i];
       p.life -= dt;
@@ -728,7 +963,7 @@ export class PoliceRoomSim {
       for (const cop of this.units) {
         if (cop.destroyed || Math.abs(cop.pos.y - s.y) >= 1.2) continue;
         if (Math.hypot(cop.pos.x - s.x, cop.pos.z - s.z) < TOWN_POLICE_RADIUS + 1.5) {
-          this.damageCop(cop, 100, s.ownerId, cb);
+          this.damageCop(cop, 100, s.ownerId, players, now, cb);
           triggered = true;
           break;
         }
@@ -744,19 +979,25 @@ export class PoliceRoomSim {
           ) {
             continue;
           }
+          if (p.skillId === 'flash' && !this.isEmpSuppressed(p.id, now)) continue;
+          if (this.isApexImmune(p.id, now)) continue;
           if (p.pose.y - s.y >= 0.75 || Math.abs(p.pose.y - s.y) >= 1.2) continue;
           if (Math.hypot(p.pose.x - s.x, p.pose.z - s.z) < TOWN_SIKE_KAR_RADIUS + 1.5) {
-            cb.onPlayerHit({
-              targetId: p.id,
-              attackerId: s.ownerId,
-              source: 'spikes',
-              damage: 45,
-              impulseX: 0,
-              impulseZ: 0,
-              stunSec: 0,
-              slowSec: 1.5,
-              label: 'SPIKED!',
-            });
+            this.emitTrackedPlayerHit(
+              {
+                targetId: p.id,
+                attackerId: s.ownerId,
+                source: 'spikes',
+                damage: 45,
+                impulseX: 0,
+                impulseZ: 0,
+                stunSec: 0,
+                slowSec: 1.5,
+                label: 'SPIKED!',
+              },
+              now,
+              cb,
+            );
             triggered = true;
             break;
           }
@@ -772,16 +1013,33 @@ export class PoliceRoomSim {
       b.life -= dt;
       b.pos.x += b.vel.x * dt;
       b.pos.z += b.vel.z * dt;
-      b.pos.y = getTownSurfaceHeight(b.pos.x, b.pos.z, b.pos.y) + 0.55;
-      resolveTownCircleCollision(this.colliders, b.pos, b.vel, 0.65);
+      resolveTownCircleCollision(this.colliders, b.pos, b.vel, 0.65, this.roadBlockerAABBs);
+
+      const groundY = getTownSurfaceHeight(b.pos.x, b.pos.z, b.pos.y);
+      const minCenterY = groundY + b.radius;
+      b.vy -= 22 * dt;
+      b.pos.y += b.vy * dt;
+      if (b.pos.y <= minCenterY) {
+        b.pos.y = minCenterY;
+        if (b.vy < -2.2) {
+          b.vy = -b.vy * 0.42;
+        } else {
+          b.vy = 0;
+          b.hopCooldown -= dt;
+          if (b.hopCooldown <= 0) {
+            b.vy = 2.4 + Math.random() * 1.8;
+            b.hopCooldown = 0.35 + Math.random() * 0.45;
+          }
+        }
+      }
 
       let hit = false;
       for (const cop of this.units) {
-        if (cop.destroyed || Math.abs(cop.pos.y - (b.pos.y - 0.55)) >= 1.8) continue;
+        if (cop.destroyed || Math.abs(cop.pos.y - (b.pos.y - b.radius)) >= 2.2) continue;
         if (Math.hypot(cop.pos.x - b.pos.x, cop.pos.z - b.pos.z) < TOWN_POLICE_RADIUS + 0.95) {
           cop.stunTimer = Math.max(cop.stunTimer, 1.8);
           cop.speed *= 0.25;
-          this.damageCop(cop, 60, b.ownerId, cb);
+          this.damageCop(cop, 60, b.ownerId, players, now, cb);
           hit = true;
           break;
         }
@@ -793,28 +1051,33 @@ export class PoliceRoomSim {
             !p.pose ||
             p.respawning ||
             p.pose.respawning ||
-            p.pose.protected
+            p.pose.protected ||
+            this.isApexImmune(p.id, now)
           ) {
             continue;
           }
-          if (Math.abs(p.pose.y - (b.pos.y - 0.55)) >= 1.6) continue;
+          if (Math.abs(p.pose.y - (b.pos.y - b.radius)) >= 2.0) continue;
           const dx = p.pose.x - b.pos.x;
           const dz = p.pose.z - b.pos.z;
           const dist = Math.hypot(dx, dz);
           if (dist < TOWN_SIKE_KAR_RADIUS + 0.95) {
             const nx = dist > 0.05 ? dx / dist : 1;
             const nz = dist > 0.05 ? dz / dist : 0;
-            cb.onPlayerHit({
-              targetId: p.id,
-              attackerId: b.ownerId,
-              source: 'barrel',
-              damage: 35,
-              impulseX: nx * 12,
-              impulseZ: nz * 12,
-              stunSec: 0,
-              slowSec: 1.0,
-              label: 'BARREL HIT!',
-            });
+            this.emitTrackedPlayerHit(
+              {
+                targetId: p.id,
+                attackerId: b.ownerId,
+                source: 'barrel',
+                damage: 35,
+                impulseX: nx * 12,
+                impulseZ: nz * 12,
+                stunSec: 0,
+                slowSec: 1.0,
+                label: 'BARREL HIT!',
+              },
+              now,
+              cb,
+            );
             hit = true;
             break;
           }
@@ -824,79 +1087,7 @@ export class PoliceRoomSim {
         this.barrels.splice(i, 1);
       }
     }
-
-    for (let i = this.barrages.length - 1; i >= 0; i--) {
-      const barrage = this.barrages[i];
-      barrage.remaining -= dt;
-      barrage.accum += dt;
-      if (barrage.accum >= 0.32) {
-        barrage.accum = 0;
-        const owner = players.find((p) => p.id === barrage.ownerId);
-        if (owner && owner.pose && !owner.respawning && !owner.pose.respawning) {
-          const fwd = forwardFromYaw2D(owner.pose.yaw);
-          const fx = owner.pose.x - fwd.x * 2.1;
-          const fz = owner.pose.z - fwd.z * 2.1;
-          this.firecrackers.push({
-            ownerId: barrage.ownerId,
-            x: fx,
-            y: owner.pose.y,
-            z: fz,
-            fuseTimer: 0.45,
-          });
-        }
-      }
-      if (barrage.remaining <= 0) {
-        this.barrages.splice(i, 1);
-      }
-    }
-
-    for (let i = this.firecrackers.length - 1; i >= 0; i--) {
-      const f = this.firecrackers[i];
-      f.fuseTimer -= dt;
-      if (f.fuseTimer <= 0) {
-        for (const cop of this.units) {
-          if (cop.destroyed || Math.abs(cop.pos.y - f.y) >= 2.2) continue;
-          if (Math.hypot(cop.pos.x - f.x, cop.pos.z - f.z) < 6.8) {
-            this.damageCop(cop, 100, f.ownerId, cb);
-          }
-        }
-        for (const p of players) {
-          if (
-            p.id === f.ownerId ||
-            !p.pose ||
-            p.respawning ||
-            p.pose.respawning ||
-            p.pose.protected
-          ) {
-            continue;
-          }
-          if (Math.abs(p.pose.y - f.y) >= 2.2) continue;
-          const dx = p.pose.x - f.x;
-          const dz = p.pose.z - f.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 6.8) {
-            const track = this.getTrack(p.id);
-            if (now - track.lastFirecrackerHitAt >= 450) {
-              track.lastFirecrackerHitAt = now;
-              const nx = dist > 0.05 ? dx / dist : 1;
-              const nz = dist > 0.05 ? dz / dist : 0;
-              cb.onPlayerHit({
-                targetId: p.id,
-                attackerId: f.ownerId,
-                source: 'firecrackers',
-                damage: 30,
-                impulseX: nx * 11,
-                impulseZ: nz * 11,
-                stunSec: 0,
-                slowSec: 0,
-                label: 'BLASTED!',
-              });
-            }
-          }
-        }
-        this.firecrackers.splice(i, 1);
-      }
-    }
+    void now;
   }
 
   private stepPoliceUnits(
@@ -932,11 +1123,11 @@ export class PoliceRoomSim {
         continue;
       }
 
-      // Target acquisition + lure/invisibility switching
+      // Target acquisition + lure/invisibility/Role Model switching
       let currentTarget = cop.targetId
         ? players.find((p) => p.id === cop.targetId)
         : undefined;
-      if (currentTarget && !this.isPlayerEligibleTarget(currentTarget, cop.pos.y)) {
+      if (currentTarget && !this.isPlayerEligibleTarget(currentTarget, cop.pos.y, now)) {
         currentTarget = undefined;
         cop.targetId = null;
       }
@@ -949,7 +1140,7 @@ export class PoliceRoomSim {
       let closestVisible: SimPlayerInput | null = null;
       let closestVisibleDist = MP_POLICE_DETECT_RADIUS;
       for (const p of players) {
-        if (!this.isPlayerEligibleTarget(p, cop.pos.y)) continue;
+        if (!this.isPlayerEligibleTarget(p, cop.pos.y, now)) continue;
         const d = Math.hypot(p.pose!.x - cop.pos.x, p.pose!.z - cop.pos.z);
         if (d <= closestVisibleDist) {
           closestVisibleDist = d;
@@ -996,7 +1187,13 @@ export class PoliceRoomSim {
         cop.vel.z = fwd.z * cop.speed;
         cop.pos.x += cop.vel.x * dt;
         cop.pos.z += cop.vel.z * dt;
-        resolveTownCircleCollision(this.colliders, cop.pos, cop.vel, TOWN_POLICE_RADIUS);
+        resolveTownCircleCollision(
+          this.colliders,
+          cop.pos,
+          cop.vel,
+          TOWN_POLICE_RADIUS,
+          this.roadBlockerAABBs,
+        );
         continue;
       }
 
@@ -1004,7 +1201,7 @@ export class PoliceRoomSim {
       cop.pos.y = lerp(cop.pos.y, copGroundY, Math.min(1, dt * 15));
 
       for (const p of players) {
-        if (!this.isPlayerEligibleTarget(p, cop.pos.y)) continue;
+        if (!this.isPlayerEligibleTarget(p, cop.pos.y, now)) continue;
         const d = Math.hypot(p.pose!.x - cop.pos.x, p.pose!.z - cop.pos.z);
         if (d < 5.5 && (cop.isChasing || d < 15)) {
           catchingPlayers.add(p.id);
@@ -1044,7 +1241,15 @@ export class PoliceRoomSim {
         targetZ = wp.z;
       } else {
         const tp = currentTarget.pose;
-        const los = hasTownLineOfSight(this.colliders, cop.pos.x, cop.pos.z, tp.x, tp.z, 1.2);
+        const los = hasTownLineOfSight(
+          this.colliders,
+          cop.pos.x,
+          cop.pos.z,
+          tp.x,
+          tp.z,
+          1.2,
+          this.roadBlockerAABBs,
+        );
         if (los) {
           const lead = Math.min(0.9, distToTarget / 28);
           const tfwd = forwardFromYaw2D(tp.yaw);
@@ -1104,7 +1309,13 @@ export class PoliceRoomSim {
       cop.pos.x += cop.vel.x * dt;
       cop.pos.z += cop.vel.z * dt;
 
-      const col = resolveTownCircleCollision(this.colliders, cop.pos, cop.vel, TOWN_POLICE_RADIUS);
+      const col = resolveTownCircleCollision(
+        this.colliders,
+        cop.pos,
+        cop.vel,
+        TOWN_POLICE_RADIUS,
+        this.roadBlockerAABBs,
+      );
       enforceTownFlyoverGuardrails(cop.pos, cop.vel, TOWN_POLICE_RADIUS);
       if (col.collided) {
         cop.speed = Math.hypot(cop.vel.x, cop.vel.z);
@@ -1150,13 +1361,13 @@ export class PoliceRoomSim {
     const hitDist = TOWN_SIKE_KAR_RADIUS + TOWN_POLICE_RADIUS;
     for (const p of players) {
       const track = this.getTrack(p.id);
-      const eligible =
+      const aliveOnRoad =
         p.pose !== null &&
         !p.respawning &&
         !p.pose.respawning &&
         !p.pose.invisible &&
         !p.pose.protected;
-      if (eligible && p.pose) {
+      if (aliveOnRoad && p.pose) {
         for (const cop of this.units) {
           if (cop.destroyed || cop.stunTimer > 0) continue;
           if (Math.abs(p.pose.y - cop.pos.y) >= 1.6) continue;
@@ -1164,28 +1375,36 @@ export class PoliceRoomSim {
           const dz = p.pose.z - cop.pos.z;
           const dist = Math.hypot(dx, dz);
           if (dist < hitDist && dist > 1e-4) {
-            const cdUntil = track.copRamCooldownUntil.get(cop.id) ?? 0;
-            if (now >= cdUntil) {
-              track.copRamCooldownUntil.set(cop.id, now + 750);
-              const nx = dx / dist;
-              const nz = dz / dist;
-              const pfwd = forwardFromYaw2D(p.pose.yaw);
-              const relVx = pfwd.x * p.pose.speed - cop.vel.x;
-              const relVz = pfwd.z * p.pose.speed - cop.vel.z;
-              const impact = Math.max(0, -(relVx * nx + relVz * nz));
-              const dmg = Math.round(clamp(8 + impact * 0.55, 8, 18));
-              cop.speed *= 0.45;
-              cb.onPlayerHit({
-                targetId: p.id,
-                attackerId: null,
-                source: 'cop',
-                damage: dmg,
-                impulseX: nx * 9.5,
-                impulseZ: nz * 9.5,
-                stunSec: 0,
-                slowSec: 0,
-                label: 'RAMMED!',
-              });
+            if (p.skillId === 'role_model') {
+              track.roleModelWantedSec = MP_POLICE_CHASE_PERSIST_SEC;
+              cop.targetId = p.id;
+              cop.isChasing = true;
+              cop.alertTimer = MP_POLICE_CHASE_PERSIST_SEC;
+            }
+            if (!this.isApexImmune(p.id, now)) {
+              const cdUntil = track.copRamCooldownUntil.get(cop.id) ?? 0;
+              if (now >= cdUntil) {
+                track.copRamCooldownUntil.set(cop.id, now + 750);
+                const nx = dx / dist;
+                const nz = dz / dist;
+                const pfwd = forwardFromYaw2D(p.pose.yaw);
+                const relVx = pfwd.x * p.pose.speed - cop.vel.x;
+                const relVz = pfwd.z * p.pose.speed - cop.vel.z;
+                const impact = Math.max(0, -(relVx * nx + relVz * nz));
+                const dmg = Math.round(clamp(8 + impact * 0.55, 8, 18));
+                cop.speed *= 0.45;
+                cb.onPlayerHit({
+                  targetId: p.id,
+                  attackerId: null,
+                  source: 'cop',
+                  damage: dmg,
+                  impulseX: nx * 9.5,
+                  impulseZ: nz * 9.5,
+                  stunSec: 0,
+                  slowSec: 0,
+                  label: 'RAMMED!',
+                });
+              }
             }
           }
         }
@@ -1198,7 +1417,10 @@ export class PoliceRoomSim {
         !p.pose.invisible &&
         !p.pose.protected &&
         catchingPlayers.has(p.id) &&
-        Math.abs(p.pose.speed) < 4.2
+        Math.abs(p.pose.speed) < 4.2 &&
+        (p.skillId !== 'role_model' ||
+          now < track.empSuppressedUntil ||
+          track.roleModelWantedSec > 0)
       ) {
         track.bustedProgress = Math.min(100, track.bustedProgress + 38 * dt);
       } else {

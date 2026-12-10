@@ -46,10 +46,23 @@ export type GameOverReason =
 
 export type GameMode = 'infinite' | 'survival';
 export type SurvivalDurationSec = 60 | 180 | 300; // 1m (default), 3m, 5m
-export type SkillId = 'boom' | 'jump' | 'time_trace' | 'tar' | 'invisible';
+export type SkillId =
+  | 'boom'
+  | 'jump'
+  | 'time_trace'
+  | 'tar'
+  | 'invisible'
+  | 'road_blocker'
+  | 'accelerate'
+  | 'guardian'
+  | 'godlike_drifter'
+  | 'role_model'
+  | 'brute'
+  | 'flash';
+export type SkillKind = 'active' | 'passive';
 export type SkillHighlight = 'none' | 'rammed_boost' | 'rammed_penalty' | 'active_toggle';
 
-export type ItemId = 'spikes' | 'barrel' | 'jammer' | 'firecrackers';
+export type ItemId = 'spikes' | 'barrel' | 'jammer' | 'rocket';
 
 export type PlatformMode = 'pc' | 'mobile';
 export type MobileControlScheme = 'joystick' | 'buttons';
@@ -68,6 +81,10 @@ export function requiredFaresForDuration(sec: SurvivalDurationSec): number {
 export interface SkillMeta {
   id: SkillId;
   name: string;
+  kind: SkillKind;
+  maxCharges?: number;
+  mpOnly?: boolean;
+  passiveSubtitle?: string;
   icon: string;
   cooldownLabel: string;
   shortDesc: string;
@@ -78,24 +95,29 @@ export const SKILLS_CATALOG: Record<SkillId, SkillMeta> = {
   boom: {
     id: 'boom',
     name: 'Boom!',
+    kind: 'active',
+    maxCharges: 2,
     icon: '/assets/skills/boom.webp',
-    cooldownLabel: '18s CD',
-    shortDesc: 'Speed burst + blast away ramming cops.',
+    cooldownLabel: '18s / chg · ×2',
+    shortDesc: 'Speed burst + blast away ramming cops (up to 2 charges).',
     detailDesc:
-      'Triggers a 2s speed burst. Any police car crowding within 6.8m is violently blasted away and stunned.',
+      'Holds up to 2 charges (starts match with 1). Triggers a 2s speed burst; any police car crowding within 6.8m is violently blasted away and stunned.',
   },
   jump: {
     id: 'jump',
     name: 'Jump!',
+    kind: 'active',
+    maxCharges: 2,
     icon: '/assets/skills/jump.webp',
-    cooldownLabel: '9s CD (2× rammed)',
-    shortDesc: 'Leap over obstacles, gates, tar & cops.',
+    cooldownLabel: '9s / chg · ×2',
+    shortDesc: 'Leap over obstacles, gates, tar & cops (up to 2 charges).',
     detailDesc:
-      'Launches airborne over police cars, closed toll gates, crates, and tar. Escaping while rammed doubles cooldown (18s).',
+      'Holds up to 2 charges (starts match with 1; grounded jumps only, no mid-air double-jump). Launches airborne over cops, closed toll gates, crates, and tar. Escaping while rammed adds +9s cooldown.',
   },
   time_trace: {
     id: 'time_trace',
     name: 'Time Trace',
+    kind: 'active',
     icon: '/assets/skills/time-trace.webp',
     cooldownLabel: '20s CD',
     shortDesc: 'Rewind 3s back in position, speed & HP.',
@@ -105,6 +127,7 @@ export const SKILLS_CATALOG: Record<SkillId, SkillMeta> = {
   tar: {
     id: 'tar',
     name: 'Tar Spill',
+    kind: 'active',
     icon: '/assets/skills/tar.webp',
     cooldownLabel: '3.5–18s (Toggle)',
     shortDesc: 'Spill slowing tar up to 10s (early stop = short CD).',
@@ -114,13 +137,100 @@ export const SKILLS_CATALOG: Record<SkillId, SkillMeta> = {
   invisible: {
     id: 'invisible',
     name: 'Invisible',
+    kind: 'active',
     icon: '/assets/skills/invisible.webp',
     cooldownLabel: '20s CD',
     shortDesc: 'Vanish 5.5s so police lose lock.',
     detailDesc:
       'Turns your Sike-Kar translucent for 5.5s. Police immediately lose sight and wander randomly until you reappear.',
   },
+  road_blocker: {
+    id: 'road_blocker',
+    name: 'Road Blocker',
+    kind: 'active',
+    maxCharges: 3,
+    icon: '/assets/skills/road-blocker.webp',
+    cooldownLabel: '25s / chg · ×3',
+    shortDesc: 'Open live map to drop a 5s jump-proof barrier (up to 3 charges).',
+    detailDesc:
+      'Holds up to 3 charges (starts match with 1). Opens the live town map in Target Mode; confirm any avenue lane to drop a tall 5s barricade that blocks cars and cops and cannot be jumped over. Canceling spends 0 charges.',
+  },
+  accelerate: {
+    id: 'accelerate',
+    name: 'Accelerate',
+    kind: 'passive',
+    passiveSubtitle: 'Nitro Pedal',
+    icon: '/assets/skills/accelerate.webp',
+    cooldownLabel: 'Passive · Drift Hold',
+    shortDesc: 'Hold Drift straight for 1.5× speed; steer + Drift drifts without using gas.',
+    detailDesc:
+      'Turns Drift into "Accelerate or Drift": holding Drift while driving straight boosts top speed 1.5× (stacks with Rocket up to 2.25×) and drains gas (10s drain, 5s idle, 20s recharge). Steering while holding Drift drifts normally with zero gas drain. Tea & Fares refill gas; EMP suppresses for 3s.',
+  },
+  guardian: {
+    id: 'guardian',
+    name: 'The Guardian',
+    kind: 'passive',
+    passiveSubtitle: 'Iron Ward',
+    icon: '/assets/skills/guardian.webp',
+    cooldownLabel: 'Passive · Iron Ward',
+    shortDesc: '7s undamaged builds +1 shield/s up to 20 before HP.',
+    detailDesc:
+      'Staying undamaged for 7.0s regenerates +1 Shield/sec up to 20 max Shield. Incoming hits drain Shield before HP and reset the 7s timer. EMP pauses regen and bypasses Shield for 3s.',
+  },
+  godlike_drifter: {
+    id: 'godlike_drifter',
+    name: 'God-Like Drifter',
+    kind: 'passive',
+    passiveSubtitle: 'Apex Drifter',
+    icon: '/assets/skills/godlike-drifter.webp',
+    cooldownLabel: 'Passive · Apex Drifter',
+    shortDesc: 'Exit GODLIKE drift for 3s 1.35× speed, immunity & 1.5× ram.',
+    detailDesc:
+      'Exiting a GODLIKE SIKE-KAR!! (520+ pts) drift triggers a 3.0s Apex state: 1.35× speed burst, full damage immunity, and 1.5× PvP ram damage. Stripped and blocked for 3s by EMP.',
+  },
+  role_model: {
+    id: 'role_model',
+    name: 'The Role Model',
+    kind: 'passive',
+    mpOnly: true,
+    passiveSubtitle: 'Model Citizen',
+    icon: '/assets/skills/role-model.webp',
+    cooldownLabel: 'Passive · MP Only',
+    shortDesc: 'Cops ignore you unless committing a crime near police.',
+    detailDesc:
+      'Police ignore you unless you bump/damage a cop or wreck a rival within 42m of police, flagging WANTED for 10s (refreshed near cops). EMP strips immunity for 3s.',
+  },
+  brute: {
+    id: 'brute',
+    name: 'The Brute',
+    kind: 'passive',
+    passiveSubtitle: 'Heavy Rig',
+    icon: '/assets/skills/brute.webp',
+    cooldownLabel: 'Passive · Heavy Rig',
+    shortDesc: '150 HP, 0.75× speed, 2× PvP ram DMG & 50% Tea heal.',
+    detailDesc:
+      'Built heavy: 150 max HP and 2× PvP ram damage (multiplied after speed calc), traded for 0.75× speed and 50% Lat Phat Yay healing (+12.5 HP). EMP drops ram bonus and sets speed to 1.0× for 3s.',
+  },
+  flash: {
+    id: 'flash',
+    name: 'The Flash',
+    kind: 'passive',
+    passiveSubtitle: 'Blitz Pedal',
+    icon: '/assets/skills/flash.webp',
+    cooldownLabel: 'Passive · Blitz Pedal',
+    shortDesc: '1.25× speed, spike immunity & 50% tar resist; 1.5× DMG taken.',
+    detailDesc:
+      '1.25× top speed, complete immunity to rival Road Spikes, and 50% reduced tar slowdown—at the cost of 1.5× damage taken from all sources. EMP removes speed, spike, and tar perks for 3s.',
+  },
 };
+
+export function isPassiveSkill(id: SkillId): boolean {
+  return SKILLS_CATALOG[id]?.kind === 'passive';
+}
+
+export function isMpOnlySkill(id: SkillId): boolean {
+  return Boolean(SKILLS_CATALOG[id]?.mpOnly);
+}
 
 export interface ItemMeta {
   id: ItemId;
@@ -150,27 +260,40 @@ export const ITEMS_CATALOG: Record<ItemId, ItemMeta> = {
     name: 'Signal Jammer',
     icon: '/assets/items/jammer.webp',
     maxAmmo: 1,
-    shortDesc: '24m EMP pulse — 35 DMG & 4.5s stun to all nearby cops.',
+    shortDesc: '24m EMP pulse — stuns cops (35 DMG, 4.5s) & disables rival spells (3s).',
   },
-  firecrackers: {
-    id: 'firecrackers',
-    name: 'Firecracker Barrage',
-    icon: '/assets/items/firecrackers.webp',
+  rocket: {
+    id: 'rocket',
+    name: 'Rocket Booster',
+    icon: '/assets/items/rocket.webp',
     maxAmmo: 1,
-    shortDesc: 'RARE: Carpet the road behind you in chain blasts destroying pursuing cops.',
+    shortDesc: '1.5× speed for 5s — cannot brake or stop, steer to survive!',
   },
 };
 
 export interface SkillHudState {
   skillId: SkillId;
+  kind: SkillKind;
   icon: string;
   name: string;
+  charges: number;
+  maxCharges: number;
   cooldownRemaining: number;
   maxCooldown: number;
   activeRemaining: number;
   maxActive: number;
+  disabledRemaining: number;
   highlight: SkillHighlight;
   badgeText: string;
+  gasLevel: number;
+  gasIdleRemaining: number;
+  isAccelerating: boolean;
+  targetingActive: boolean;
+  isPassive: boolean;
+  passiveStatusText: string;
+  passiveAlert?: boolean;
+  shield: number;
+  maxShield: number;
 }
 
 export interface ItemHudState {
@@ -200,6 +323,7 @@ export interface FloatingTextEvent {
 export interface GameSettings {
   muted: boolean;
   reduceShake: boolean;
+  showFps: boolean;
   platformMode: PlatformMode;
   mobileControlScheme: MobileControlScheme;
   selectedMode: GameMode;
@@ -232,7 +356,13 @@ export interface GameEvents {
   stateChanged: { state: GameState; reason?: GameOverReason };
   scoreChanged: { score: number; delta: number };
   heatChanged: { heat: number };
-  healthChanged: { health: number; maxHealth: number };
+  healthChanged: {
+    health: number;
+    maxHealth: number;
+    shield?: number;
+    maxShield?: number;
+    shieldJammed?: boolean;
+  };
   bustedChanged: { progress: number };
   driftChanged: { isDrifting: boolean; charge: number; tier: 0 | 1 | 2; boostActive: boolean };
   driftCallout: {
@@ -287,6 +417,7 @@ export interface InputState {
   lookBack: boolean;
   bellPressed: boolean;
   skillPressed: boolean;
+  accelHeld: boolean;
   itemPressed: boolean;
   interactPressed: boolean;
 }

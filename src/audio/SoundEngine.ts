@@ -384,10 +384,6 @@ export class SoundEngine {
     osc.stop(now + 0.46);
   }
 
-  playFirecrackerPop(): void {
-    this.playImpact(0.75);
-  }
-
   playDriftRankUp(tier: number): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
